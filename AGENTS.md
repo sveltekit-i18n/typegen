@@ -299,7 +299,7 @@ Issues for this repo live in the `lib` tracker.
   and `npx vitest run tests/specs/plugin.spec.ts`; `npm ci` puts SvelteKit 2
   back. The case over `tests/fixtures/classic/` reads the installed SvelteKit's
   major and runs on SvelteKit 2 only.
-- The suite runs against base 3.3, and the fixture app against the base its
+- The suite runs against base 3.4, and the fixture app against the base its
   `sveltekit-i18n` pins. The 3.0 path — no `resolveLoaders` in the core's
   `/utils` — is covered in process, by calling `derive` without it; the
   aliased 3.0 core serves `typing.spec.ts`'s cast cases only.
