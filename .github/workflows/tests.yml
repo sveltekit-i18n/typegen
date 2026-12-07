@@ -13,6 +13,9 @@ jobs:
   Tests:
     runs-on: ${{ matrix.os }}
     strategy:
+      # A cancelled leg, as a busy macOS runner pool leaves one, must not
+      # cancel the rest.
+      fail-fast: false
       matrix:
         # The two maintained LTS lines; engines declares >=22.
         node-version: [22, 24]
@@ -21,6 +24,11 @@ jobs:
         # artifact by path, so a separator bug would only ever surface on this
         # leg.
         os: [ubuntu-latest, windows-latest, macOS-latest]
+        # macOS guards the platform, so one Node line covers it: the
+        # organization runs few macOS jobs at once.
+        exclude:
+          - os: macOS-latest
+            node-version: 22
 
     steps:
       - name: Checkout
