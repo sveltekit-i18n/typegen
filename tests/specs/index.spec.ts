@@ -1508,6 +1508,10 @@ describe('the build claim', () => {
 });
 
 describe('a dev server\'s generation', () => {
+  // A generation writes the placeholder to disk before it collects, which a
+  // slow filesystem (Windows on CI) can stretch past `waitFor`'s default second.
+  const generation = { timeout: 30_000 };
+
   it.each([
     ['writes for a server that still serves', false],
     ['leaves the artifact to the server that replaced it', true],
@@ -1534,7 +1538,7 @@ describe('a dev server\'s generation', () => {
       hook('configResolved', {}, { root, command: 'serve' });
       hook('configureServer', {}, server);
       await hook('buildStart', { environment: { name: 'client' } });
-      await vi.waitFor(() => expect(collect).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(collect).toHaveBeenCalledTimes(1), generation);
 
       // What chokidar does the moment a server starts to close.
       if (closed) watcher.removeAllListeners();
@@ -1549,6 +1553,7 @@ describe('a dev server\'s generation', () => {
 
       expect(written).toEqual(closed ? [placeholder()] : [placeholder(), emit(collection.entries, 'en').contents]);
     } finally {
+      vi.mocked(collect).mockReset();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -1586,12 +1591,12 @@ describe('a dev server\'s generation', () => {
       await hook('buildStart', { environment: { name: 'client' } });
 
       for (const [index, burst] of bursts.entries()) {
-        await vi.waitFor(() => expect(collect).toHaveBeenCalledTimes(index + 1));
+        await vi.waitFor(() => expect(collect).toHaveBeenCalledTimes(index + 1), generation);
         burst.forEach(([path, times]) => Array.from({ length: times }).forEach(() => watcher.emit('change', resolve(root, path))));
         gates[index]();
       }
 
-      await vi.waitFor(() => expect(collect).toHaveBeenCalledTimes(generations));
+      await vi.waitFor(() => expect(collect).toHaveBeenCalledTimes(generations), generation);
       gates[generations - 1]();
 
       // A generation queued past the last one starts within a filesystem
@@ -1633,7 +1638,7 @@ describe('a dev server\'s generation', () => {
       hook('configResolved', {}, { root, command: 'serve' });
       hook('configureServer', {}, server);
       await hook('buildStart', { environment: { name: 'client' } });
-      await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(2), generation);
 
       expect(logger.error).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenLastCalledWith(logged(cause));
