@@ -105,7 +105,8 @@ Issues for this repo live in the `lib` tracker.
   exactly as the app's pages do under `vite dev`; never copy resolve options
   across by hand, as each copy misses a case the app handles (a pre-bundled
   core is compiled by the Svelte plugin, a runner without the optimizer runs
-  it raw). The optimizer is started as a server's `listen()` would, and the
+  it raw). Its plugins and then the optimizer are started as a server's
+  `listen()` starts its client's, and the
   pre-bundles land under `cacheDir/typegen`, so the app's own are never
   rewritten under a dev server it runs meanwhile.
 - **The collector is one virtual module, under top-level await.** The
@@ -209,7 +210,15 @@ Issues for this repo live in the `lib` tracker.
   `dev` is the command its config was resolved for, which is `serve` here, so
   under a build the nested config states its define, `__SVELTEKIT_DEV__`, as
   `false` in a `config` hook ordered after Kit's: `dev` is `false` in a
-  production build, as in the app's own server bundle.
+  production build, as in the app's own server bundle. SvelteKit 3 serves
+  `$app/*` and `$env` from the files it generates for `serve`; its plugins
+  write them as the config resolves and as they start, which a dev server does
+  for its client's alone, so the same hook starts every plugin of the `ssr`
+  environment (`server.perEnvironmentStartEndDuringDev`): the env modules then
+  call `set_env` with the build's mode's variables. Its server options are
+  written by a dev server alone, so the hook points
+  `<sveltekit:generated>/server.js` at the build's, which Kit writes in its
+  `config` hook. Under `vite dev` the app's server has written them all.
 - **Never derive through `loadTranslations`.** `fetchTranslations` swallows a
   throwing loader by contract, which would turn one broken loader into a
   silently truncated schema. The loaders are called here, each against a
