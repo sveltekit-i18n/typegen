@@ -207,7 +207,7 @@ A failed generation is reported, never thrown: the artifact is types, and a buil
 | `reference-locale-missing` | the config names no locale to derive from | nothing is written |
 | `locale-unserved` | neither `initLocale` nor `fallbackLocale` is served as stated, and the reference is the locale `/kit` negotiates one of them to (`en-US` to `en`); an instance built without `/kit` starts on no locale | warning, the schema is written |
 | `loader-threw` | a loader failed, so its keys are missing | nothing is written |
-| `loader-skipped` | a loader cannot run outside the app: it threw SvelteKit's request-store error (a remote function, such as a `query` or a `prerender`, outside a request), or its `routes` capture params it was not given | warning, the schema is written with that namespace open (see [Limits](#limits)) and the namespace left out of the comparison |
+| `loader-skipped` | a loader cannot run outside the app: it threw SvelteKit's request-store error (a remote function, such as a `query` or a `prerender`, outside a request), or its `routes` capture params it was not given | warning, the schema is written with that namespace open (see [Limits](#limits)) and the namespace left out of the comparison; a remote function is named as such, in place of SvelteKit's error |
 | `no-keys` | the reference locale's catalogue came back empty | nothing is written |
 | `extractor-unreadable` | `extractParams` did not resolve to a factory | keys only, payloads `any` |
 | `extractor-threw` | one message could not be read | that key's payload is `any` |

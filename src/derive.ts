@@ -416,13 +416,21 @@ export const derive = async ({
   const skips = skipped.map((skip): Diagnostic.T => {
     const of = skippedLoads.filter(({ failure }) => failure!.skip!.namespace === skip.namespace);
     const locales = [...new Set(of.map(({ descriptor }) => descriptor.locale))].map((locale) => `'${locale}'`).join(', ');
+    // SvelteKit's own message calls itself an internal error, which a remote
+    // function outside a request is not.
+    const other = of.find(({ failure }) => !needsRequest(failure!.cause));
+    const remote = !other;
+    const cause = other?.failure!.cause;
+    const outcome = referenceSkipped.includes(skip)
+      ? `any key under '${skip.namespace}' is accepted and its payload is not checked`
+      : `'${skip.namespace}' was not compared`;
 
     return {
       code: 'loader-skipped',
-      message: `The '${skip.namespace}' loader cannot run outside the app (${locales}), so ${referenceSkipped.includes(skip)
-        ? `any key under '${skip.namespace}' is accepted and its payload is not checked`
-        : `'${skip.namespace}' was not compared`}.`,
-      cause: of[0].failure!.cause,
+      message: remote
+        ? `The '${skip.namespace}' loader calls a SvelteKit remote function, which runs only inside a request (${locales}), so ${outcome}.`
+        : `The '${skip.namespace}' loader cannot run outside the app (${locales}), so ${outcome}.`,
+      ...!remote && { cause },
     };
   });
 
