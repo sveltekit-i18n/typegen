@@ -1272,7 +1272,10 @@ describe('derive', () => {
 
       expect(collection.entries.map(({ key }) => key)).toEqual(['home.title']);
       expect(collection.skipped).toEqual([{ namespace: 'post', whole: false }]);
-      expect(collection.diagnostics.map(({ code }) => code)).toEqual(['loader-skipped']);
+      expect(collection.diagnostics).toEqual([{
+        code: 'loader-skipped',
+        message: "The 'post' loader calls a SvelteKit remote function, which runs only inside a request ('en'), so any key under 'post' is accepted and its payload is not checked.",
+      }]);
     });
 
     it('skips a loader whose routes capture params', async () => {
@@ -1284,7 +1287,28 @@ describe('derive', () => {
       });
 
       expect(collection.skipped).toEqual([{ namespace: 'post', whole: false }]);
-      expect(collection.diagnostics.map(({ code }) => code)).toEqual(['loader-skipped']);
+      expect(collection.diagnostics).toEqual([{
+        code: 'loader-skipped',
+        message: "The 'post' loader cannot run outside the app ('en'), so any key under 'post' is accepted and its payload is not checked.",
+        cause: new Error('No slug.'),
+      }]);
+    });
+
+    it.each([
+      ['the remote function first', ['en', 'cs']],
+      ['the params first', ['cs', 'en']],
+    ])('names a remote function only where every locale calls one: %s', async (_name, order) => {
+      const loaders = {
+        en: { namespace: 'post', locale: 'en', loader: requestStore },
+        cs: { namespace: 'post', locale: 'cs', routes: [/^\/blog\/(?<slug>[^/]+)$/], loader: withParams },
+      };
+      const collection = await run({ loaders: order.map((locale) => loaders[locale as keyof typeof loaders]) });
+
+      expect(collection.diagnostics).toEqual([{
+        code: 'loader-skipped',
+        message: `The 'post' loader cannot run outside the app (${order.map((locale) => `'${locale}'`).join(', ')}), so any key under 'post' is accepted and its payload is not checked.`,
+        cause: new Error('No slug.'),
+      }]);
     });
 
     it('still fails on any other throw, whatever the loader', async () => {
