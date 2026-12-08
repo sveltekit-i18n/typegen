@@ -16,6 +16,9 @@ const RUNNER = resolve(HERE, '../fixtures/run.js');
 const APP = resolve(HERE, '../fixtures/app');
 const ARTIFACT = resolve(APP, 'src/i18n-schema.d.ts');
 const CATALOGUE = resolve(APP, 'src/lib/translations/home/en.json');
+// What SvelteKit 3 generates for `vite dev`, which only a dev server writes
+// whole.
+const GENERATED_DEV = resolve(APP, '.svelte-kit/generated/dev');
 
 const CONFIG = { root: APP, config: 'src/lib/i18n.js' };
 
@@ -147,6 +150,40 @@ describe('a production build', () => {
 
     expect(output).not.toContain('[config-unreadable]');
     expect(await artifact()).toContain("'home.title': any;");
+  });
+
+  describe('reads a config that imports the modules SvelteKit generates', () => {
+    beforeEach(() => rm(GENERATED_DEV, { recursive: true, force: true }));
+    afterEach(() => rm(GENERATED_DEV, { recursive: true, force: true }));
+
+    it('with nothing a dev server left', async () => {
+      const output = await build({ config: 'src/lib/generated.js' });
+
+      expect(output).not.toContain('[config-unreadable]');
+      expect(await artifact()).toContain("'generated.asset': any;");
+    });
+
+    it.skipIf(KIT_MAJOR < 3)('past what a dev server left', async () => {
+      await mkdir(resolve(GENERATED_DEV, 'env'), { recursive: true });
+      await writeFile(resolve(GENERATED_DEV, 'server.js'), "throw new Error('A dev server wrote this.');\n");
+      await writeFile(resolve(GENERATED_DEV, 'env/config.js'), "throw new Error('A dev server wrote this.');\n");
+
+      const output = await build({ config: 'src/lib/generated.js' });
+
+      expect(output).not.toContain('[config-unreadable]');
+      expect(await artifact()).toContain("'generated.asset': any;");
+    });
+
+    it.skipIf(KIT_MAJOR < 3)('with the app\'s own variables, dynamic and static', async () => {
+      const output = await build({ config: 'src/lib/env.js' }, { PUBLIC_DYNAMIC: 'read', PUBLIC_STATIC: 'inlined' });
+
+      expect(output).not.toContain('[config-unreadable]');
+
+      const contents = await artifact();
+
+      expect(contents).toContain("'env.dynamic-read': any;");
+      expect(contents).toContain("'env.static-inlined': any;");
+    });
   });
 
   it('reads the config of a build that passes SvelteKit inline, and leaves the build\'s output alone', async () => {

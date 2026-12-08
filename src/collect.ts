@@ -1,9 +1,9 @@
 import { constants } from 'node:fs';
 import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
-import type { DevEnvironment, Plugin, ResolvedConfig } from 'vite';
+import type { Alias, AliasOptions, DevEnvironment, Plugin, ResolvedConfig } from 'vite';
 
 import { collectorSource } from './collector.js';
 import type { Collection, Options } from './types.js';
@@ -115,15 +115,41 @@ const freshKit = async (): Promise<Plugin[]> => {
   return sveltekit();
 };
 
+const GENERATED = '<sveltekit:generated>';
+
+// SvelteKit 3's, the alias it serves `$app/*` and `$env` through.
+const generatedOf = (alias: AliasOptions | undefined): Alias | undefined => (
+  Array.isArray(alias) ? (alias as readonly Alias[]).find(({ find }) => find === GENERATED) : undefined
+);
+
 /**
- * A build's `dev`, for a nested config resolved for `serve`. SvelteKit 3's
- * `dev` is the command its config was resolved for, stated through this
- * define, and SvelteKit 2's reads `NODE_ENV`, which is already the build's.
- * Last, so it overrides the define Kit's own `config` hook returns.
+ * A build's `dev` and SvelteKit 3's generated files, for a nested config
+ * resolved for `serve`. SvelteKit 3's `dev` is the command its config was
+ * resolved for, stated through this define, and SvelteKit 2's reads
+ * `NODE_ENV`, which is already the build's. Last, so it overrides what Kit's
+ * own `config` hook returns: Vite puts a later alias first.
+ *
+ * SvelteKit 3 writes the files for `serve` as the config resolves and as its
+ * plugins start, which a dev server does for its client's alone, so every
+ * plugin starts in the `ssr` environment here. Its server options are written
+ * by a dev server alone: those are the build's, from its `config` hook.
  */
 const built: Plugin = {
   name: 'sveltekit-i18n-typegen:built',
-  config: { order: 'post', handler: () => ({ define: { __SVELTEKIT_DEV__: 'false' } }) },
+  config: {
+    order: 'post',
+    handler: ({ resolve }) => {
+      const generated = generatedOf(resolve?.alias);
+
+      return {
+        define: { __SVELTEKIT_DEV__: 'false' },
+        ...generated && {
+          resolve: { alias: [{ find: `${GENERATED}/server.js`, replacement: posix.join(generated.replacement, '../build/server.js') }] },
+          server: { perEnvironmentStartEndDuringDev: true },
+        },
+      };
+    },
+  },
 };
 
 const toPosix = (path: string): string => path.split(sep).join('/');
@@ -244,6 +270,10 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
 
     try {
       await environment.init();
+      // Started before it is used, as a dev server starts its client: under a
+      // SvelteKit 3 build, Kit's plugins write the files the app imports as
+      // they start.
+      await environment.pluginContainer.buildStart();
       // What a dev server's `listen()` does; a CommonJS dependency the app
       // pre-bundles runs only once it has.
       await environment.depsOptimizer?.init();
