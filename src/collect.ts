@@ -123,33 +123,43 @@ const generatedOf = (alias: AliasOptions | undefined): Alias | undefined => (
 );
 
 /**
- * A build's `dev` and SvelteKit 3's generated files, for a nested config
- * resolved for `serve`. SvelteKit 3's `dev` is the command its config was
- * resolved for, stated through this define, and SvelteKit 2's reads
- * `NODE_ENV`, which is already the build's. Last, so it overrides what Kit's
- * own `config` hook returns: Vite puts a later alias first.
+ * SvelteKit 3's generated files and, under a build, its `dev`, for a nested
+ * config resolved for `serve`, read off the outer config: a nested Kit built
+ * anew runs on its defaults, so only the outer alias names the `outDir` the
+ * app passed inline. Last, so it overrides what Kit's own `config` hook
+ * returns: Vite puts a later alias first.
  *
- * SvelteKit 3 serves its server options and its env modules from files it
- * writes for `serve` as a dev server starts, into the directory a dev server
- * of the same app reads. A build writes its own, the options in its `config`
- * hook and the env modules, for its mode, as its plugins start, before this
- * plugin's own `buildStart`: those are read instead, from the directory the
- * build's own alias names, and the dev server's files are left alone.
+ * Under a dev server the nested config reads the files that server wrote. A
+ * build's SvelteKit 3 `dev` is the command its config was resolved for, stated
+ * through this define, and SvelteKit 2's reads `NODE_ENV`, which is already
+ * the build's. SvelteKit 3 serves its server options and its env modules from
+ * files it writes for `serve` as a dev server starts, into the directory a dev
+ * server of the same app reads. A build writes its own, the options in its
+ * `config` hook and the env modules, for its mode, as its plugins start,
+ * before this plugin's own `buildStart`: those are read instead, and the dev
+ * server's files are left alone.
  */
-const built = (generated: Alias | undefined): Plugin => ({
-  name: 'sveltekit-i18n-typegen:built',
-  config: {
-    order: 'post',
-    handler: () => ({
-      define: { __SVELTEKIT_DEV__: 'false' },
-      ...generated && {
-        resolve: {
-          alias: ['server.js', 'env'].map((file) => ({ find: `${GENERATED}/${file}`, replacement: posix.join(generated.replacement, file) })),
+const outer = ({ command, resolve: { alias } }: ResolvedConfig): Plugin => {
+  const generated = generatedOf(alias);
+  const build = command === 'build';
+
+  return {
+    name: 'sveltekit-i18n-typegen:outer',
+    config: {
+      order: 'post',
+      handler: () => ({
+        ...build && { define: { __SVELTEKIT_DEV__: 'false' } },
+        ...generated && {
+          resolve: {
+            alias: build
+              ? ['server.js', 'env'].map((file) => ({ find: `${GENERATED}/${file}`, replacement: posix.join(generated.replacement, file) }))
+              : [{ find: GENERATED, replacement: generated.replacement }],
+          },
         },
-      },
-    }),
-  },
-});
+      }),
+    },
+  };
+};
 
 const toPosix = (path: string): string => path.split(sep).join('/');
 
@@ -246,7 +256,7 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
     // level of a logger it shares with the app's, and the build's own warnings
     // would go quiet.
     customLogger: createLogger('silent'),
-    plugins: [serve(source), ...plugins, ...(resolved.command === 'build' ? [built(generatedOf(resolved.resolve.alias))] : [])],
+    plugins: [serve(source), ...plugins, outer(resolved)],
   }, 'serve');
 
   return withCacheDir(join(resolved.cacheDir, 'typegen'), async (cacheDir) => {
