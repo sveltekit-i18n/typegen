@@ -90,3 +90,14 @@ export const gated = {
     },
   }],
 };
+
+// A rich-text document beside the strings, in both locales.
+const terms = (text) => [{ type: 'paragraph', children: [{ text }, { text: ' of {{site}}.' }] }];
+
+export const documented = {
+  initLocale: 'en',
+  loaders: [
+    { namespace: 'page', locale: 'en', loader: async () => ({ title: 'Page', terms: terms('Terms') }) },
+    { namespace: 'page', locale: 'cs', loader: async () => ({ title: 'Stránka', terms: terms('Podmínky') }) },
+  ],
+};

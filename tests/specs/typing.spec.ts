@@ -234,6 +234,28 @@ describe('the registration, compiled against a 3.1 core', () => {
     expect(errorsIn(output, 'second.d.ts')).toEqual([expect.stringContaining("error TS2717: Subsequent property declarations must have the same type.  Property 'tree'")]);
   });
 
+  const DOCUMENTS = emit([
+    ...SCHEMA_ENTRIES,
+    entry('page.terms.0.children.0.text', 'Terms of {{site}}', [{ name: 'site' }]),
+    entry('page.terms.1.children.0.text', '{{count:number}} more', [{ name: 'count', kind: 'number' }]),
+    entry('page.plain.0.children.0.text', 'Plain'),
+  ], 'en', [], [
+    entry('page.terms', [], [{ name: 'site' }, { name: 'count', kind: 'number' }]),
+    entry('page.plain', []),
+  ]).contents;
+
+  it('registers the documents beside the schema, which keeps their leaves alone', async () => {
+    await writeFile(SCHEMA, DOCUMENTS, 'utf8');
+
+    expect(await compile('registry/documents.ts', 'registry/tree.ts', 'registry/paths.ts')).toBe('');
+  });
+
+  it('still narrows every call the app gets right beside documents', async () => {
+    await writeFile(SCHEMA, DOCUMENTS, 'utf8');
+
+    expect(await compile('registry/ok.ts')).toBe('');
+  });
+
   it('reports a second registration of another schema', async () => {
     // Silent under `skipLibCheck: true`, where the first declaration wins; a
     // library must never register.

@@ -12,7 +12,10 @@ export namespace Diagnostic {
    * reference alone, and it is written. `loader-skipped` is a warning too: a
    * loader that cannot run outside the app leaves its namespace open in the
    * schema rather than failing it. `locale-unserved` is a warning: the stated
-   * locale is served only as `/kit` negotiates it.
+   * locale is served only as `/kit` negotiates it. `format-mismatch` and
+   * `documents-skipped` are warnings too: the first reports a key that is a
+   * document in one place and something else in another, the second a
+   * `preprocess` no document can be read under.
    */
   export type Code =
     | 'config-unreadable'
@@ -27,7 +30,9 @@ export namespace Diagnostic {
     | 'extractor-threw'
     | 'key-missing'
     | 'key-extra'
-    | 'locale-unchecked';
+    | 'locale-unchecked'
+    | 'format-mismatch'
+    | 'documents-skipped';
 
   export type Severity = 'error' | 'warning';
 
@@ -70,6 +75,15 @@ export namespace Options {
      */
     extractParams?: ExtractParams;
     /**
+     * Where to find the document detectors of the extensions that render
+     * structured values, such as a rich-text tree. A key whose value one of
+     * them recognises is registered as a document as well, with the merged
+     * payload of its text leaves; the leaves stay keys of their own.
+     * Detection reads the keys `preprocess: 'full'` (the default) files, so
+     * under any other `preprocess` no document is registered.
+     */
+    documents?: readonly Documents[];
+    /**
      * Whether the other locales are loaded and their keys compared with the
      * reference locale's. Defaults to `true`. `false` runs only the reference
      * locale's loaders and watches only its catalogues — for a remote loader,
@@ -100,6 +114,19 @@ export namespace Options {
      */
     options?: unknown;
   };
+
+  /**
+   * A module specifier resolved in the APP's graph, as `extractParams` is, of
+   * an extension that ships a document detector factory.
+   */
+  export type Documents = {
+    /** The module the detector factory is imported from. */
+    from: string;
+    /** The export the factory is read from. Defaults to `documentsFactory`. */
+    name?: string;
+    /** The options the factory is called with. They cross into the app's graph as JSON. */
+    options?: unknown;
+  };
 }
 
 /** One translation key, as the collector derived it from the reference locale. */
@@ -119,6 +146,8 @@ export type Skipped = {
 /** What one collection produced, whether or not it produced an artifact. */
 export type Collection = {
   entries: Entry[];
+  /** The documents of the reference locale, each with the merged payload of its text leaves. */
+  documents?: Entry[];
   skipped?: Skipped[];
   referenceLocale: string;
   diagnostics: Diagnostic.T[];

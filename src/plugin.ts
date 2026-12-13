@@ -180,10 +180,10 @@ export const typegen = (options: Options.T): Plugin => {
       return;
     }
 
-    const { entries, referenceLocale, skipped } = collected.collection;
+    const { entries, referenceLocale, skipped, documents } = collected.collection;
 
     reached?.({ dependencies: collected.dependencies, failed: false });
-    await write(emit(entries, referenceLocale, skipped).contents, log);
+    await write(emit(entries, referenceLocale, skipped, documents).contents, log);
   };
 
   return {

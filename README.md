@@ -118,6 +118,25 @@ typegen({
 
 `name` overrides the export the factory is read from (`extractParamsFactory`).
 
+### `documents`
+
+Where to find the document detectors of the extensions that render structured values, such as a rich-text tree, rather than strings. An extension ships its detector as `documentsFactory` from its main entry; each entry is read the way `extractParams` is, in your app's own graph.
+
+```javascript
+typegen({
+  config: 'src/lib/i18n.js',
+  extractParams: { from: 'sveltekit-i18n' },
+  // a placeholder: name the extension your app renders documents with
+  documents: [{ from: 'my-rich-text-extension' }],
+})
+```
+
+Each object or list in a catalogue is shown to every detector, with its key, the seeds of `config.translations` included; the first that recognises it makes that key a document, and nothing inside it is looked at again. A document is registered in a second interface, `TranslationDocuments`, with the merged payload of its text leaves (`never` when none takes a parameter, `any` without `extractParams` or when a leaf is no key of the schema), as `documents` in the same registration, for the extension to type its own component with. A document under a namespace the reference locale could not read, whose keys the schema leaves open, is not registered. `t` does not change: every string inside a document stays a key of the schema, with its own payload, a structural one such as a node's `type` as much as a text leaf, and a document's own key is no key of `t`. The other locales compare a document as one key: a document another locale lacks is one `key-missing`, its leaves are not compared, and a key that is a document in one place and something else in another is a `format-mismatch`.
+
+The extension has to be a dependency of your app, as an installed package is: a main entry that imports a Svelte component is compiled by your app's server only for a package listed in its `package.json`. `options` are the factory's own and reach it as JSON; `name` overrides the export the factory is read from (`documentsFactory`).
+
+A file without a document is written byte for byte as it is without `documents`.
+
 ### `referenceLocale`
 
 The locale whose catalogue defines the key set. Defaults to the config's `defaultLocale`, then its `initLocale`, then its `fallbackLocale`, where a map of either names the locales it lists under `'*'`. A config that states `defaultLocale` is read as spelled, as the core reads it: the first of them the config serves. Without one, on a 3.1 core it is the first of them that settles on a locale the config serves, as `/kit` settles it (`en-US` takes `en`), and on a 3.0 core the first stated, only sanitized. Then comes the first locale the config names. A `referenceLocale` you set is only sanitized, never matched to a served locale. One catalogue is the source of truth; the others are not unioned in, but compared with it (see [`checkLocales`](#checklocales)).
@@ -189,6 +208,8 @@ declare namespace SvelteKitI18n {
 }
 ```
 
+With [`documents`](#documents) and a document found, the file also carries `interface TranslationDocuments`, after the schema, and registers it as `documents: TranslationDocuments` between `schema` and `tree`; the core reads none of it.
+
 `never` is how the core spells a message that takes no payload. A key whose message the extractor could not read is typed `any`, so it narrows the key and leaves the payload alone. The reference text rides along as a doc comment, which is what a completion popup shows.
 
 `tree` is the same keys nested by segment, for [`@sveltekit-i18n/extension-typed-access`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access#cost), which would otherwise group them itself on every compile — seconds of `tsc` on a catalogue of ten thousand keys in one namespace. The core reads none of it. `keys` and `patterns` are the literal keys and the patterns of a namespace that was not read, the key set the levels were built from; the extension reads the levels only while that is exactly the schema's, so a key you declare yourself next to the generated ones is never lost, only grouped the slow way. The levels live in a namespace named after that key set, so those of another generated file never mix in. An app without the extension pays for parsing the levels: on ten thousand keys, about 0.1 to 0.3 s and 20 to 80 MB more per `tsc` run, growing with the number of distinct key prefixes.
@@ -210,10 +231,14 @@ A failed generation is reported, never thrown: the artifact is types, and a buil
 | `loader-skipped` | a loader cannot run outside the app: it threw SvelteKit's request-store error (a remote function, such as a `query` or a `prerender`, outside a request), or its `routes` capture params it was not given | warning, the schema is written with that namespace open (see [Limits](#limits)) and the namespace left out of the comparison; a remote function is named as such, in place of SvelteKit's error |
 | `no-keys` | the reference locale's catalogue came back empty | nothing is written |
 | `extractor-unreadable` | `extractParams` did not resolve to a factory | keys only, payloads `any` |
+| `extractor-unreadable` | an entry of `documents` did not resolve to one that builds a detector | payloads unchanged; that extension's documents are not registered |
 | `extractor-threw` | one message could not be read | that key's payload is `any` |
+| `extractor-threw` | a document detector threw on values of a locale, or answered them with something other than `null` or a list of leaf paths (once per detector and locale, with how many values) | payloads unchanged; those values are no documents |
 | `key-missing` | another locale lacks keys the reference has (the message says how many of them render from the locales `fallbackLocale` gives that locale) | warning, the schema is written |
 | `key-extra` | another locale has keys the reference lacks, so no type names them | warning, the schema is written |
 | `locale-unchecked` | another locale's loader failed, or its catalogue could not be applied (its `preprocess` threw), so that locale was not compared | warning, the schema is written |
+| `format-mismatch` | a key is a document in one locale and a string, an object or another extension's document in another; or a document's key is a string key too, in the reference | warning, the schema is written; a document whose key is a string key too is not registered |
+| `documents-skipped` | a detector of `documents` was read and the config's `preprocess` is not `'full'` | warning, the schema is written without documents |
 
 A loader that never settles is treated as one that threw, after thirty seconds; every locale's loaders run at once, so a generation waits that long at most, and a few seconds more for the requests such a loader left open. A message names the first ten keys it is about. The core swallows a throwing loader to keep a page rendering; this package does not, because a key set silently short of the real one makes the types lie.
 
@@ -221,6 +246,8 @@ A loader that never settles is treated as one that threw, after thirty seconds; 
 
 - **One reference locale.** Keys present only in another locale are not in the schema; `key-extra` reports them.
 - **The comparison reads the keys the core holds**, after `preprocess`. Under the default `'full'` an array is one key per item, so an array of another length is reported; under `'preserveArrays'` or `'none'` the comparison is coarser. A locale only seeded through `config.translations` is not compared: seeds are often the same table in every locale.
+- **Documents need `preprocess: 'full'`**, the default. A detector names its leaves as `'full'` joins them; under `'preserveArrays'`, `'none'` or a custom `preprocess`, no document is registered and `documents-skipped` says so.
+- **Documents are told apart by shape.** A detector recognises a value by its structure, so a list that merely looks like a document (a menu of `{ children: [{ text }] }` items) is registered as one; `t` keeps every string inside it all the same. Two formats that are both strings, such as HTML and Markdown, cannot be told apart at all: neither is a document, and both stay keys of the schema.
 - **A `sanitizeLocales` that changes its own output is typed as 3.1 loads it.** A 3.0 core sanitizes a requested locale twice and a loader's once, so under such a transform it skips loaders the config states; the schema still names their keys.
 - **A namespace whose loader cannot run outside the app is open.** A loader backed by a remote function, or one whose `routes` capture params, has nothing to load at build time; its namespace is typed as any key under it (``[key: `post.${string}`]: any``, or `'post': any` under `preprocess: 'none'`), and every other key still narrows. Its keys do not autocomplete, its payloads are not checked, and a key union that spans one of them takes any payload. On a 3.1 core, a loader whose `routes` capture params is skipped whatever it throws, since a build has no params to hand it; a 3.0 core hands a loader no params at all. Under a custom `preprocess` no key shape can be guessed, so such a loader fails the generation as `loader-threw`, as any other throw does.
 - **Route scoping is bypassed.** Every loader runs, so the schema covers every route, and each is handed its own first `routes` entry (or `/` when the entry is a pattern) and empty `params`. A loader that derives its *keys* from the route it is given cannot be typed by any single choice.

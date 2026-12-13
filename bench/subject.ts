@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import * as utils from '@sveltekit-i18n/base/utils';
 import { extractParamsFactory } from 'sveltekit-i18n';
 
-import type { DeriveInput } from '../src/derive.js';
+import type { DeriveInput, Detector } from '../src/derive.js';
 import type { Collection } from '../src/types.js';
 
 import { LIB } from './collect.ts';
@@ -16,6 +16,23 @@ export const { derive } = await import(pathToFileURL(join(LIB, 'derive.js')).hre
 
 /** The extractor `sveltekit-i18n` ships, as an app names it. */
 export const extract = extractParamsFactory({}) as DeriveInput['extract'];
+
+/**
+ * A stand-in detector of `document`'s shape: a list of elements whose
+ * `children` are text leaves. It reads every node it takes, as a real one does.
+ */
+export const detector: Detector = {
+  from: 'bench',
+  detect: (value) => {
+    if (!Array.isArray(value) || !value.length) return null;
+
+    const leaves: string[] = [];
+    const taken = value.every((node: { children?: unknown }, index) => Array.isArray(node?.children) && node.children.length > 0
+      && node.children.every((leaf: { text?: unknown }, at) => typeof leaf?.text === 'string' && !!leaves.push(`${index}.children.${at}.text`)));
+
+    return taken ? leaves : null;
+  },
+};
 
 /**
  * A probe that files a table under its locale as the core's default
@@ -40,10 +57,9 @@ export const probe = () => {
  * An app's config of `keys` keys laid out by `shape`, in two locales: flat keys
  * are the config's static table, since a loader's data lands under its
  * namespace, and every other shape has a loader per namespace and locale.
+ * `data` replaces the table laid out, in the same shape.
  */
-export const config = (keys: number, shape: Shape) => {
-  const data = table(keys, shape);
-
+export const config = (keys: number, shape: Shape, data: Table = table(keys, shape)) => {
   if (shape === 'flat') return { initLocale: 'en', translations: Object.fromEntries(LOCALES.map((locale) => [locale, data])) };
 
   return {
@@ -53,7 +69,7 @@ export const config = (keys: number, shape: Shape) => {
 };
 
 /** A collection of `config`, as a generation derives it. */
-export const collection = (input: Pick<DeriveInput, 'config' | 'probe' | 'extract'>): Promise<Collection> => derive({
+export const collection = (input: Pick<DeriveInput, 'config' | 'probe' | 'extract' | 'documents'>): Promise<Collection> => derive({
   sanitizeLocales: utils.sanitizeLocales,
   resolveLoaders: utils.resolveLoaders as DeriveInput['resolveLoaders'],
   matchLocale: utils.matchLocale,

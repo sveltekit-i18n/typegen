@@ -6,8 +6,8 @@ import ts from 'typescript';
 import type { DeriveInput } from '../src/derive.js';
 
 import { LIB, record } from './collect.ts';
-import { key, LOCALES, of, SHAPES, SIZES, type Shape } from './data.ts';
-import { collection, config, emit, extract, probe } from './subject.ts';
+import { key, LOCALES, of, SHAPES, SIZES, withDocuments, type Shape } from './data.ts';
+import { collection, config, detector, emit, extract, probe } from './subject.ts';
 
 const KEYS = 10_000;
 
@@ -27,6 +27,22 @@ const KEYS = 10_000;
   record(`loader calls, a generation (${of(KEYS, 'namespaces')}, ${LOCALES.length} locales)`, 'count', '', calls.loader);
   record(`extractor calls, a generation (${of(KEYS, 'namespaces')})`, 'count', '', calls.extract);
   record(`addTranslations calls, a generation (${of(KEYS, 'namespaces')}, ${LOCALES.length} locales)`, 'count', '', calls.addTranslations);
+}
+
+// A detector is asked once per object or list of each compared locale, and
+// never inside a document: per locale, each namespace and each document. A
+// tree that reads no `documents` asks none, and has no such row.
+{
+  let calls = 0;
+
+  await collection({
+    config: config(KEYS, 'namespaces', withDocuments(KEYS)),
+    probe: probe(),
+    extract,
+    documents: [{ ...detector, detect: (...args) => { calls++; return detector.detect(...args); } }],
+  });
+
+  if (calls) record(`detector calls, a generation (${of(KEYS, 'namespaces')}, one in four a document, ${LOCALES.length} locales)`, 'count', '', calls);
 }
 
 const artifacts = new Map<Shape, string>();

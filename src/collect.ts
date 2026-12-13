@@ -236,6 +236,7 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
     derive: new URL('./derive.js', import.meta.url).href,
     core: CORE,
     extractParams: options.extractParams,
+    documents: options.documents,
     referenceLocale: options.referenceLocale,
     checkLocales: options.checkLocales,
   });

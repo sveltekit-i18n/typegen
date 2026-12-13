@@ -1,4 +1,4 @@
-import type { Parser } from '@sveltekit-i18n/base';
+import type { Extension, Parser } from '@sveltekit-i18n/base';
 
 import type { Collection, Diagnostic, Entry, Skipped } from './types.js';
 
@@ -34,6 +34,9 @@ const isParamSpec = (spec: unknown): spec is Parser.ParamSpec => (
     isObject(one) && typeof one.param === 'string' && typeof one.branch === 'string'
   ))))
 );
+
+/** A document detector, and the module it was read from, for a diagnostic to name. */
+export type Detector = { from: string; detect: Extension.Documents };
 
 export type ResolveLoaders = (loaders: readonly any[] | undefined, sanitizeLocales?: any) => readonly Loader[];
 
@@ -81,6 +84,10 @@ export type DeriveInput = {
   extract: Parser.ExtractParams | null;
   /** Why there is no extractor although one was asked for. */
   extractorFailure?: { message: string; cause?: unknown } | null;
+  /** The document detectors that were read, in the order they were asked for. */
+  documents?: readonly Detector[];
+  /** Why a detector asked for could not be read. */
+  documentsFailures?: readonly { message: string; cause?: unknown }[];
   referenceLocale?: string;
   /** How long one loader may take. Defaults to thirty seconds. */
   deadline?: number;
@@ -343,6 +350,61 @@ const listKeys = (keys: readonly string[]): string => {
 
 const plural = (count: number): string => `${count} ${count === 1 ? 'key' : 'keys'}`;
 
+// How `preprocess: 'full'` joins a key to its parent's.
+const join = (prefix: string, key: string): string => (prefix ? `${prefix}.${key}` : key);
+
+// Every key the dotted keys lie under. A prefix already held holds its own,
+// so a key thousands of segments deep below another is sliced once, not once
+// per segment.
+const prefixesOf = (keys: Iterable<string>): Set<string> => {
+  const prefixes = new Set<string>();
+
+  for (const key of keys) {
+    for (let index = key.lastIndexOf('.'); index !== -1; index = index ? key.lastIndexOf('.', index - 1) : -1) {
+      const prefix = key.slice(0, index);
+
+      if (prefixes.has(prefix)) break;
+
+      prefixes.add(prefix);
+    }
+  }
+
+  return prefixes;
+};
+
+type Found = { detector: Detector; value: unknown; leaves: readonly string[] };
+
+const kinds = ({ kind }: Parser.ParamSpec): readonly Parser.ParamKind[] => (kind === undefined ? ['unknown'] : [kind].flat());
+
+/**
+ * One parameter per name across a document's leaves: required where any leaf
+ * requires it, of every kind a leaf takes it as. A condition and the values
+ * named belong to one message, so a name several leaves share keeps neither.
+ */
+const mergeParams = (specs: readonly Parser.ParamSpec[]): Parser.ParamSpec[] => {
+  const byName = new Map<string, Parser.ParamSpec[]>();
+
+  specs.forEach((spec) => {
+    const named = byName.get(spec.name);
+
+    if (named) named.push(spec);
+    else byName.set(spec.name, [spec]);
+  });
+
+  return [...byName.values()].map((named) => {
+    if (named.length === 1) return named[0];
+
+    const all = [...new Set(named.flatMap(kinds))];
+    const kind = all.includes('unknown') ? undefined : all.length === 1 ? all[0] : all;
+
+    return {
+      name: named[0].name,
+      ...kind !== undefined && { kind },
+      ...named.every(({ optional }) => optional) && { optional: true },
+    };
+  });
+};
+
 /**
  * Runs the config's loaders and reads back the keys the core would hold.
  *
@@ -369,6 +431,8 @@ export const derive = async ({
   checkLocales = true,
   extract,
   extractorFailure,
+  documents: detectors = [],
+  documentsFailures = [],
   referenceLocale,
   deadline = DEADLINE,
 }: DeriveInput): Promise<Collection> => {
@@ -385,9 +449,10 @@ export const derive = async ({
 
   // The extractor degrades to keys-only rather than failing the collection: a
   // payload nobody checks costs less than a key set nobody has.
-  const missingExtractor: Diagnostic.T[] = extractorFailure
-    ? [{ code: 'extractor-unreadable', message: `${extractorFailure.message} Payloads stay unchecked.`, cause: extractorFailure.cause }]
-    : [];
+  const missingExtractor: Diagnostic.T[] = [
+    ...(extractorFailure ? [{ code: 'extractor-unreadable' as const, message: `${extractorFailure.message} Payloads stay unchecked.`, cause: extractorFailure.cause }] : []),
+    ...documentsFailures.map(({ message, cause }) => ({ code: 'extractor-unreadable' as const, message: `${message} Its documents are not registered.`, ...cause !== undefined && { cause } })),
+  ];
 
   const tooNew = resolveLoaders ? 0 : (config.loaders ?? []).filter(spelledFor31).length;
 
@@ -416,7 +481,9 @@ export const derive = async ({
 
   // The core's constructor applies a config's static table in one call of its
   // own, before any load, under the locales sanitized once.
-  if (config.translations) probe.addTranslations(sanitizeKeys(config.translations, sanitize));
+  const seeds = config.translations ? sanitizeKeys(config.translations, sanitize) : undefined;
+
+  if (seeds) probe.addTranslations(seeds);
 
   const callable = loaders.filter(({ loader }) => typeof loader === 'function');
 
@@ -497,8 +564,12 @@ export const derive = async ({
     }, Object.create(null)),
   });
 
+  const batches = new Map<string, Record<string, unknown>>();
+
   const apply = (locale: string): void => {
     const batch = batchOf(locale);
+
+    batches.set(locale, batch);
 
     if (Object.keys(batch).length) probe.addTranslations({ [locale]: batch });
   };
@@ -546,6 +617,136 @@ export const derive = async ({
   const entries = read.map(({ entry }) => entry);
   const thrown = read.flatMap(({ thrown: one }) => (one ? [one] : []));
 
+  // A document is read off the values the loaders deliver, before
+  // `preprocess`, and its leaves are keys only `'full'` files where it says.
+  const readable = config.preprocess === undefined || config.preprocess === 'full';
+  const asked = readable ? detectors : [];
+  const unreadDocuments: Diagnostic.T[] = detectors.length && !readable ? [{
+    code: 'documents-skipped',
+    message: "Documents are read only under `preprocess: 'full'`, and the config states another, so none is registered. Their leaves stay keys.",
+  }] : [];
+
+  // What a detector failed on, per detector: the contract answers `null` for
+  // a value that is no document, so anything else but a list of strings is
+  // reported, once for all the values of a locale.
+  type Failures = Map<Detector, { keys: string[]; threw?: { cause: unknown } }>;
+
+  const ask = (value: object, key: string, locale: string, failures: Failures): Found | undefined => {
+    for (const detector of asked) {
+      let leaves: unknown;
+      let threw: { cause: unknown } | undefined;
+
+      try {
+        leaves = detector.detect(value, { key, locale });
+      } catch (cause) {
+        threw = { cause };
+      }
+
+      if (!threw && leaves === null) continue;
+
+      if (!threw && Array.isArray(leaves) && leaves.every((leaf) => typeof leaf === 'string')) return { detector, value, leaves };
+
+      const failed = failures.get(detector) ?? { keys: [] };
+
+      failed.keys.push(key);
+      failed.threw ??= threw;
+      failures.set(detector, failed);
+    }
+
+    return undefined;
+  };
+
+  type Detection = { found: Map<string, Found>; failed: Diagnostic.T[] };
+
+  // Each node under a key is asked, the seeds merged under the batch as the
+  // core lays them, and a document is not looked into. Walked without
+  // recursion, since a catalogue is consumer data.
+  const detect = (locale: string, batch = batches.get(locale)): Detection => {
+    const found = new Map<string, Found>();
+
+    if (!asked.length) return { found, failed: [] };
+
+    const failures: Failures = new Map();
+
+    const raw = merge(seeds?.[locale] ?? {}, batch ?? {});
+    const stack: [unknown, string][] = isObject(raw) ? Object.keys(raw).reverse().map((key) => [raw[key], key]) : [];
+
+    while (stack.length) {
+      const [value, key] = stack.pop()!;
+
+      if (!isObject(value)) continue;
+
+      const document = ask(value, key, locale, failures);
+
+      if (document) {
+        found.set(key, document);
+
+        continue;
+      }
+
+      const children = Object.keys(value);
+
+      for (let index = children.length - 1; index >= 0; index -= 1) stack.push([value[children[index]], join(key, children[index])]);
+    }
+
+    const where = locale === reference ? '' : ` in '${locale}'`;
+    const failed = [...failures].map(([detector, { keys, threw }]): Diagnostic.T => ({
+      code: 'extractor-threw',
+      message: `The '${detector.from}' document detector threw on, or returned neither null nor a list of leaves for, ${keys.length === 1 ? '1 value' : `${keys.length} values`}${where}, so ${keys.length === 1 ? 'it is no document' : 'they are no documents'}: ${listKeys(keys)}.`,
+      ...threw && { cause: threw.cause },
+    }));
+
+    return { found, failed };
+  };
+
+  const detections = new Map<string, Detection>();
+
+  const detectIn = (locale: string): Detection => {
+    if (!detections.has(locale)) detections.set(locale, detect(locale));
+
+    return detections.get(locale)!;
+  };
+
+  // What a locale shows: of a catalogue that could not be applied, only the
+  // seeds.
+  const shownDetections = new Map<string, Detection>();
+
+  const shownIn = (locale: string): Detection => {
+    if (!unapplied.has(locale)) return detectIn(locale);
+    if (!shownDetections.has(locale)) shownDetections.set(locale, detect(locale, {}));
+
+    return shownDetections.get(locale)!;
+  };
+
+  const held = (keys: { has: (key: string) => boolean }, under: Set<string>, values: Record<string, unknown>, key: string): string => {
+    if (keys.has(key)) return typeof values[key] === 'string' ? 'a string' : 'a value';
+
+    return under.has(key) ? 'an object' : 'nothing';
+  };
+
+  const documentOf = ({ detector }: Found): string => `a document of '${detector.from}'`;
+
+  const { found: detected, failed: detectorThrew } = detectIn(reference);
+
+  // A key that is a string as well keeps its own type: in both interfaces it
+  // would take two payloads at once.
+  const conflicts = [...detected].filter(([key]) => Object.hasOwn(table, key)).map(([key, found]): Diagnostic.T => ({
+    code: 'format-mismatch',
+    message: `'${key}' is ${documentOf(found)} and ${held({ has: (one) => Object.hasOwn(table, one) }, new Set(), table, key)} in '${reference}': the string key is typed, and the document is not registered.`,
+  }));
+
+  // Under a namespace skipped in the reference the schema takes any key, so a
+  // document's payload there would never be checked.
+  const registered = new Map([...detected].filter(([key]) => !Object.hasOwn(table, key) && !referenceSkipped.some((skip) => under(skip)(key))));
+  const byKey = registered.size ? new Map(entries.map((one) => [one.key, one])) : undefined;
+
+  const documents = [...registered].map(([key, { value, leaves }]): Entry => {
+    const read = leaves.map((leaf) => byKey!.get(join(key, leaf)));
+
+    // A leaf that is no key has no payload to merge: the document's is unknown.
+    return { key, value, params: !extract || read.some((one) => !one || one.params === null) ? null : mergeParams(read.flatMap((one) => one!.params!)) };
+  });
+
   // A reference short of its own keys would report every other locale's as
   // extra.
   const comparable = !failures.length && (entries.length > 0 || referenceSkipped.length > 0);
@@ -555,6 +756,8 @@ export const derive = async ({
   const fallbacksOf = (locale: string): readonly string[] => (
     fallbackLocales ? fallbackLocales(locale) : stated.filter((fallback) => fallback !== locale)
   );
+  let referenceUnder: Set<string> | undefined;
+  const underReference = (): Set<string> => (referenceUnder ??= prefixesOf(referenceKeys));
 
   const compare = (locale: string): Diagnostic.T[] => {
     if (unapplied.has(locale)) {
@@ -575,16 +778,107 @@ export const derive = async ({
       }];
     }
 
-    const keys = Object.keys(probe.translations[locale] ?? {}).filter((key) => !isSkipped(key));
-    const own = new Set(keys);
-    const missing = [...referenceKeys].filter((key) => !own.has(key)).sort();
-    const extra = keys.filter((key) => !referenceKeys.has(key)).sort();
+    const values = probe.translations[locale] ?? {};
+    const all = Object.keys(values).filter((key) => !isSkipped(key));
+    const own = new Set(all);
+    const { found: theirs, failed: unread } = detectIn(locale);
+
+    // A document is compared as one key: its leaves differ by its content.
+    // One held as anything else on the other side is a mismatch instead.
+    const ownUnder = registered.size || theirs.size ? prefixesOf(all) : new Set<string>();
+    const mismatches: Diagnostic.T[] = [];
+    const lacking: string[] = [];
+    const adding: string[] = [];
+
+    const mismatch = (key: string, ours: string, other: string): void => {
+      mismatches.push({ code: 'format-mismatch', message: `'${key}' is ${ours} in '${reference}' and ${other} in '${locale}'.` });
+    };
+
+    // A namespace skipped in any locale is left out on both sides, its
+    // documents too.
+    registered.forEach((found, key) => {
+      if (isSkipped(key)) return;
+
+      const other = theirs.get(key);
+
+      if (other) {
+        if (other.detector !== found.detector) mismatch(key, documentOf(found), documentOf(other));
+      } else if (own.has(key) || ownUnder.has(key)) {
+        mismatch(key, documentOf(found), held(own, ownUnder, values, key));
+      } else {
+        lacking.push(key);
+      }
+    });
+
+    theirs.forEach((found, key) => {
+      // A document beside a string of its key, as the reference holds it.
+      if (registered.has(key) || isSkipped(key) || (detected.has(key) && own.has(key))) return;
+
+      if (referenceKeys.has(key) || underReference().has(key)) mismatch(key, held(referenceKeys, underReference(), table, key), documentOf(found));
+      else adding.push(key);
+    });
+
+    // Each key is read up to the nearest one already answered, so a chain of
+    // keys is walked once.
+    const answered = new Map<string, boolean>();
+    const inDocument = (key: string): boolean => {
+      const unanswered: string[] = [];
+      let inside = false;
+
+      for (let one: string | undefined = key; one !== undefined;) {
+        if (registered.has(one) || theirs.has(one)) {
+          inside = true;
+          break;
+        }
+
+        const known = answered.get(one);
+
+        if (known !== undefined) {
+          inside = known;
+          break;
+        }
+
+        unanswered.push(one);
+
+        const index = one.lastIndexOf('.');
+
+        one = index === -1 ? undefined : one.slice(0, index);
+      }
+
+      unanswered.forEach((one) => answered.set(one, inside));
+
+      return inside;
+    };
+    const compared = registered.size || theirs.size;
+    const keys = compared ? all.filter((key) => !inDocument(key)) : all;
+    const ours = compared ? [...referenceKeys].filter((key) => !inDocument(key)) : [...referenceKeys];
+    const missing = [...ours.filter((key) => !own.has(key)), ...lacking].sort();
+    const extra = [...keys.filter((key) => !referenceKeys.has(key)), ...adding].sort();
     const fallbacks = fallbacksOf(locale);
     const tables = fallbacks.map((fallback) => probe.translations[fallback] ?? {});
-    const covered = missing.filter((key) => tables.some((fallbackTable) => Object.hasOwn(fallbackTable, key))).length;
+    const documentsMissing = new Set(lacking);
+    // A document is no key of a table, which holds its leaves. It renders from
+    // the first fallback holding a string under its key or a document there,
+    // as the extension looks: the string first, then the document, which
+    // renders where it is of the same format; a document of another ends the
+    // search too.
+    const documentRendered = (key: string): boolean => {
+      for (const [index, fallback] of fallbacks.entries()) {
+        if (typeof tables[index][key] === 'string') return false;
+
+        const found = shownIn(fallback).found.get(key);
+
+        if (found) return found.detector === registered.get(key)!.detector;
+      }
+
+      return false;
+    };
+    const covered = missing.filter((key) => (documentsMissing.has(key) ? documentRendered(key) : tables.some((fallbackTable) => Object.hasOwn(fallbackTable, key)))).length;
     const rendered = covered === 0 ? '' : ` ${covered === missing.length ? 'They' : `${covered} of them`} render from ${fallbacks.map((fallback) => `'${fallback}'`).join(' or ')}.`;
 
     return [
+      ...unread,
+      ...mismatches,
       ...(missing.length ? [{
         code: 'key-missing' as const,
         message: `'${locale}' lacks ${plural(missing.length)} the reference '${reference}' has: ${listKeys(missing)}.${rendered}`,
@@ -600,10 +894,12 @@ export const derive = async ({
 
   return {
     entries,
+    ...documents.length && { documents },
     skipped: referenceSkipped,
     referenceLocale: reference,
     diagnostics: [
       ...missingExtractor,
+      ...unreadDocuments,
       ...(unserved === undefined ? [] : [{
         code: 'locale-unserved' as const,
         message: `The config serves no '${unserved}': the schema follows '${reference}', which /kit negotiates '${unserved}' to. An instance built without /kit starts on no locale.`,
@@ -611,6 +907,8 @@ export const derive = async ({
       ...failures,
       ...skips,
       ...thrown,
+      ...detectorThrew,
+      ...conflicts,
       ...(entries.length || referenceSkipped.length ? [] : [{
         code: 'no-keys' as const,
         message: `No translations were found for '${reference}'. The config names ${Object.keys(probe.translations).map((locale) => `'${locale}'`).join(', ') || 'no locale at all'}.`,

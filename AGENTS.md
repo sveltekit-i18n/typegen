@@ -285,6 +285,31 @@ Issues for this repo live in the `lib` tracker.
   throw would (`extractor-threw`). A `kind` the table lacks, a prototype name
   included, reads as `unknown`. A key, a name or a namespace is written with
   its line terminators escaped.
+- **Documents are added, never subtracted.** `documents` names detectors
+  (`Extension.Documents`, base 3.5) loaded as `extractParams` is. `derive`
+  walks the RAW values of each locale, the seeds merged under the batch, and
+  asks each detector at every object or list by its dotted key; the first
+  answer that is a list of strings makes it a document, not looked into
+  further. Any other answer but `null`, and a throw, is no document, reported
+  once per detector and locale with how many values it took
+  (`extractor-threw`). Only under `preprocess: 'full'`, whose joins the leaf
+  paths assume (`documents-skipped` otherwise, once a detector was read).
+  The schema is untouched: a document goes
+  into a second interface, `TranslationDocuments`, with the merged payload of
+  its leaves, registered as `documents` between `schema` and `tree`, and only
+  when one was found, so every other artifact keeps its bytes and `tree` and
+  its hash never change. A document whose key is a schema key is not
+  registered (two payloads on one key break the extensions' component
+  types), and is a `format-mismatch`, as is a key that is a document in one
+  locale and anything else in another; nor is one under a namespace skipped
+  in the reference, whose keys the schema leaves open. A document is
+  compared as one key, never by its leaves, and not at all under a namespace
+  skipped in either locale. A missing one counts as rendered as the
+  extension looks it up along the fallback chain: the first locale holding a
+  string under its key or a document there ends the search, and renders it
+  only when that is a document of the same detector; of a locale whose
+  catalogue could not be applied, only the seeds count. A generation that
+  registers none builds nothing for them.
 - **Keys-only mode emits `any`, not `never`.** `never` is how the core spells a
   message that takes NO payload, so it rejects every legal call that passes one.
 - **`ParamSpec.values` never closes a union.** The contract calls it a hint;
@@ -362,19 +387,21 @@ release commit.
   tree's `src` with esbuild into `bench/out/lib/<side>`, dependencies left
   external, so `emit`, which the package does not export, is measured too, and
   a difference between the sides is the source's.
-- **Counts:** the calls a generation makes, the config loads of a build's
-  generation, and what the artifact costs the checker of an app calling `t`
-  with it registered, read off the installed `sveltekit-i18n`. The artifact is
-  checked as a source file, so its own declarations count, the tree's levels
-  included, which the core never reads. The probe proves the schema narrows by
-  a missing payload, never by a key the schema lacks: the core rejects such a
-  key at a cost that grows faster than the schema.
+- **Counts:** the calls a generation makes, a document detector's included,
+  the config loads of a build's generation, and what the artifact costs the
+  checker of an app calling `t` with it registered, read off the installed
+  `sveltekit-i18n`. The artifact is checked as a source file, so its own
+  declarations count, the tree's levels included, which the core never
+  reads. The probe proves the schema narrows by a missing payload, never by a
+  key the schema lacks: the core rejects such a key at a cost that grows
+  faster than the schema.
 - **Times:** `derive` and `emit` in process, against a stand-in of the core
   (base's `toDotNotation` behind `addTranslations`), since the core's rune
-  modules need a compiler; a build's generation, the plugin's own
-  `buildStart`, each in a process of its own, on an empty pre-bundle cache
-  and on the one an earlier generation left; a dev regeneration after a
-  catalogue change, on a server in middleware mode, which waits for a key each
+  modules need a compiler, `derive` also with a stand-in detector over
+  namespaces one in four of whose messages is a document; a build's
+  generation, the plugin's own `buildStart`, each in a process of its own, on
+  an empty pre-bundle cache and on the one an earlier generation left; a dev
+  regeneration after a catalogue change, on a server in middleware mode, which waits for a key each
   change adds and assumes of the artifact only that it names the dotted key. A flat catalogue is a `config.translations`
   seed, the other shapes a loader per namespace and locale.
 - **The app's runs stay at 1,000 keys.** A generation applies the catalogue
