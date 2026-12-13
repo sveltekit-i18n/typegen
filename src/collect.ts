@@ -129,28 +129,27 @@ const generatedOf = (alias: AliasOptions | undefined): Alias | undefined => (
  * `NODE_ENV`, which is already the build's. Last, so it overrides what Kit's
  * own `config` hook returns: Vite puts a later alias first.
  *
- * SvelteKit 3 writes the files for `serve` as the config resolves and as its
- * plugins start, which a dev server does for its client's alone, so every
- * plugin starts in the `ssr` environment here. Its server options are written
- * by a dev server alone: those are the build's, from its `config` hook.
+ * SvelteKit 3 serves its server options and its env modules from files it
+ * writes for `serve` as a dev server starts, into the directory a dev server
+ * of the same app reads. A build writes its own, the options in its `config`
+ * hook and the env modules, for its mode, as its plugins start, before this
+ * plugin's own `buildStart`: those are read instead, from the directory the
+ * build's own alias names, and the dev server's files are left alone.
  */
-const built: Plugin = {
+const built = (generated: Alias | undefined): Plugin => ({
   name: 'sveltekit-i18n-typegen:built',
   config: {
     order: 'post',
-    handler: ({ resolve }) => {
-      const generated = generatedOf(resolve?.alias);
-
-      return {
-        define: { __SVELTEKIT_DEV__: 'false' },
-        ...generated && {
-          resolve: { alias: [{ find: `${GENERATED}/server.js`, replacement: posix.join(generated.replacement, '../build/server.js') }] },
-          server: { perEnvironmentStartEndDuringDev: true },
+    handler: () => ({
+      define: { __SVELTEKIT_DEV__: 'false' },
+      ...generated && {
+        resolve: {
+          alias: ['server.js', 'env'].map((file) => ({ find: `${GENERATED}/${file}`, replacement: posix.join(generated.replacement, file) })),
         },
-      };
-    },
+      },
+    }),
   },
-};
+});
 
 const toPosix = (path: string): string => path.split(sep).join('/');
 
@@ -247,7 +246,7 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
     // level of a logger it shares with the app's, and the build's own warnings
     // would go quiet.
     customLogger: createLogger('silent'),
-    plugins: [serve(source), ...plugins, ...(resolved.command === 'build' ? [built] : [])],
+    plugins: [serve(source), ...plugins, ...(resolved.command === 'build' ? [built(generatedOf(resolved.resolve.alias))] : [])],
   }, 'serve');
 
   return withCacheDir(join(resolved.cacheDir, 'typegen'), async (cacheDir) => {
@@ -270,9 +269,8 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
 
     try {
       await environment.init();
-      // Started before it is used, as a dev server starts its client: under a
-      // SvelteKit 3 build, Kit's plugins write the files the app imports as
-      // they start.
+      // Started before it is used, as a dev server starts its `ssr`
+      // environment: only the plugins that ask to start there.
       await environment.pluginContainer.buildStart();
       // What a dev server's `listen()` does; a CommonJS dependency the app
       // pre-bundles runs only once it has.

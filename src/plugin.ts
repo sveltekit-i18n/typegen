@@ -194,22 +194,27 @@ export const typegen = (options: Options.T): Plugin => {
       outFile = absolute(config.root, settings.outFile);
     },
 
-    async buildStart() {
-      if (resolved.command === 'serve' && this.environment?.name === 'client') start?.();
+    // After the other plugins' own: SvelteKit 3 writes a build's env modules,
+    // which the collection reads, as its plugins start.
+    buildStart: {
+      order: 'post',
+      async handler() {
+        if (resolved.command === 'serve' && this.environment?.name === 'client') start?.();
 
-      if (!settings.enabled || resolved.command !== 'build' || generated.has(resolved) || building.has(outFile)) return;
+        if (!settings.enabled || resolved.command !== 'build' || generated.has(resolved) || building.has(outFile)) return;
 
-      generated.add(resolved);
-      building.add(outFile);
-      claimed = true;
+        generated.add(resolved);
+        building.add(outFile);
+        claimed = true;
 
-      // Reported, never thrown. The artifact is types: a build that cannot be
-      // typed still deploys, and the placeholder keeps the project compiling.
-      // Making a deploy hinge on a loader that blinked would be the worse
-      // trade, and a CI freshness gate is the right place for strictness.
-      await generate((_severity, message, cause, traced = true) => {
-        this.warn(cause === undefined ? message : `${message}\n${explain(cause, traced)}`);
-      });
+        // Reported, never thrown. The artifact is types: a build that cannot be
+        // typed still deploys, and the placeholder keeps the project compiling.
+        // Making a deploy hinge on a loader that blinked would be the worse
+        // trade, and a CI freshness gate is the right place for strictness.
+        await generate((_severity, message, cause, traced = true) => {
+          this.warn(cause === undefined ? message : `${message}\n${explain(cause, traced)}`);
+        });
+      },
     },
 
     buildEnd(error) {
