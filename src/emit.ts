@@ -199,14 +199,17 @@ const union = (name: string, members: readonly string[]): string[] => (members.l
  * compares them with the schema it types, so a key declared elsewhere is never
  * lost; the core reads none of it. The levels live in a namespace named after
  * that key set, so the levels of two artifacts in one program never merge.
+ * `documents` is read by the extensions that render documents, and registered
+ * only when there is one, so every other artifact keeps its bytes.
  */
-const register = (keys: readonly string[], patterns: readonly string[], levels: readonly string[]): string => {
+const register = (keys: readonly string[], patterns: readonly string[], levels: readonly string[], documents = false): string => {
   const namespace = `K${fingerprint([...keys, '', ...patterns].join('\n'))}`;
 
   return [
     'declare namespace SvelteKitI18n {',
     '  interface Register {',
     '    schema: TranslationSchema;',
+    ...(documents ? ['    documents: TranslationDocuments;'] : []),
     '    tree: {',
     ...union('keys', keys),
     ...union('patterns', patterns),
@@ -241,9 +244,10 @@ export const placeholder = (): string => [
 
 /**
  * The generated declarations. Keys are sorted so that an unchanged catalogue
- * produces unchanged bytes and the write can be skipped.
+ * produces unchanged bytes and the write can be skipped. A document's payload
+ * takes the schema's encoding, so the core's own `Schema.Params` reads it.
  */
-export const emit = (entries: readonly Entry[], referenceLocale: string, skipped: readonly Skipped[] = []): Artifact => {
+export const emit = (entries: readonly Entry[], referenceLocale: string, skipped: readonly Skipped[] = [], documents: readonly Entry[] = []): Artifact => {
   const sorted = [...entries].sort((a, b) => byCodeUnit(a.key, b.key));
   const keys = new Set(sorted.map(({ key }) => key));
 
@@ -262,13 +266,16 @@ export const emit = (entries: readonly Entry[], referenceLocale: string, skipped
   const literals = [...keys, ...unread.filter(({ whole }) => whole).map(({ namespace }) => namespace)];
   const namespaces = unread.filter(({ whole }) => !whole).map(({ namespace }) => namespace);
 
+  const documented = [...documents].sort((a, b) => byCodeUnit(a.key, b.key)).map((document) => `  ${quote(document.key)}: ${valueOf(document, '  ')};`);
+
   const contents = [
     BANNER,
     `// Reference locale: ${referenceLocale}`,
     '',
     members.length || open.length ? `interface TranslationSchema {\n${[...members, ...open].join('\n')}\n}` : 'interface TranslationSchema {}',
     '',
-    register(literals.map(quote), namespaces.map((namespace) => `\`${template(namespace)}.\${string}\``), levelsOf(literals, namespaces)),
+    ...(documented.length ? [`interface TranslationDocuments {\n${documented.join('\n')}\n}`, ''] : []),
+    register(literals.map(quote), namespaces.map((namespace) => `\`${template(namespace)}.\${string}\``), levelsOf(literals, namespaces), documented.length > 0),
     '',
   ].join('\n');
 

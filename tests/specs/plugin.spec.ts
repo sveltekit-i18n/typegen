@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -30,6 +30,7 @@ const KIT_MAJOR = Number(JSON.parse(readFileSync(createRequire(import.meta.url).
 const LINKED = resolve(HERE, '../fixtures/linked');
 const MODULES = resolve(APP, 'node_modules');
 const CATALOGUE_PACKAGE = resolve(HERE, '../fixtures/catalogue');
+const DOCUMENTS_PACKAGE = resolve(HERE, '../fixtures/documents');
 
 // The extractor the app's own parser ships, named the way an app names it.
 const CURLY = { from: 'sveltekit-i18n' };
@@ -473,6 +474,43 @@ describe('a config in a linked workspace package', () => {
 
     expect(output).not.toContain('[config-unreadable]');
     expect(await artifact()).toContain("'home.title': any;");
+  });
+});
+
+describe('a document detector from an installed extension', () => {
+  // Copied rather than linked: an installed package lies in `node_modules`,
+  // where only its `svelte` condition has the app's server compile it.
+  const installed = resolve(MODULES, '@fixture/documents');
+
+  beforeAll(async () => {
+    await rm(installed, { recursive: true, force: true });
+    await cp(DOCUMENTS_PACKAGE, installed, { recursive: true });
+  });
+
+  afterAll(() => rm(installed, { recursive: true, force: true }));
+
+  it('loads a main entry that imports a Svelte component, and registers the documents it detects', async () => {
+    const output = await build({ configExport: 'documented', extractParams: CURLY, documents: [{ from: '@fixture/documents' }] });
+    const contents = await artifact();
+
+    expect(output).not.toContain('[extractor-unreadable]');
+    expect(output).not.toContain('[key-');
+    expect(output).not.toContain('[format-mismatch]');
+    expect(contents).toContain("'page.terms.0.children.1.text': {");
+    expect(contents).toContain("interface TranslationDocuments {\n  'page.terms': {\n    site: unknown;\n  };\n}");
+    expect(contents).toContain('    documents: TranslationDocuments;');
+  });
+
+  it('reads one entry stated alone as a list of it, and an entry naming no module as a detector it cannot read', async () => {
+    const alone = await build({ configExport: 'documented', extractParams: CURLY, documents: { from: '@fixture/documents' } });
+
+    expect(alone).not.toContain('[config-unreadable]');
+    expect(await artifact()).toContain('    documents: TranslationDocuments;');
+
+    const unnamed = await build({ configExport: 'documented', extractParams: CURLY, documents: [null] });
+
+    expect(unnamed).not.toContain('[config-unreadable]');
+    expect(unnamed).toContain("A 'documents' entry names no module in 'from'. Its documents are not registered. [extractor-unreadable]");
   });
 });
 

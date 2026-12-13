@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 
-import { matchLocale, resolveLoaders } from '@sveltekit-i18n/base/utils';
+import { matchLocale, resolveLoaders, toDotNotation } from '@sveltekit-i18n/base/utils';
 import { build } from 'vite';
 import type { Plugin } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
@@ -1528,6 +1528,467 @@ describe('derive', () => {
 
       expect(collection.referenceLocale).toBe('en-US');
       expect(collection.entries.map(({ key }) => key)).toEqual(['home.title']);
+    });
+  });
+
+  describe('documents', () => {
+    type Node = { text?: unknown; children?: unknown };
+
+    // A Slate-shaped detector: a non-empty list of elements, each holding a
+    // non-empty `children` list of elements or text leaves.
+    const slate = (value: unknown): string[] | null => {
+      const leaves: string[] = [];
+      const visit = (nodes: unknown, prefix: string, top: boolean): boolean => Array.isArray(nodes) && nodes.length > 0 && nodes.every((node: Node, index) => {
+        if (!node || typeof node !== 'object') return false;
+        if (!top && typeof node.text === 'string') return !!leaves.push(`${prefix}${index}.text`);
+
+        return visit(node.children, `${prefix}${index}.children.`, false);
+      });
+
+      return visit(value, '', true) ? leaves : null;
+    };
+
+    // A second format: an object holding one markdown string.
+    const markdown = (value: unknown): string[] | null => (
+      value && typeof value === 'object' && typeof (value as { md?: unknown }).md === 'string' ? ['md'] : null
+    );
+
+    const SLATE = { from: '@fixture/slate', detect: slate };
+    const MARKDOWN = { from: '@fixture/markdown', detect: markdown };
+
+    // Names every `{{name}}` a message holds, as the curly extractor would.
+    const extract = ((value: unknown) => (typeof value === 'string' ? [...value.matchAll(/\{\{(\w+)\}\}/g)].map(([, name]) => ({ name })) : [])) as any;
+
+    const doc = (...texts: string[][]) => texts.map((paragraph) => ({ type: 'paragraph', children: paragraph.map((text) => ({ text })) }));
+
+    const run = (config: any, input: Partial<DeriveInput> = {}) => derive({
+      probe: probeFactory(),
+      sanitizeLocales,
+      extract,
+      documents: [SLATE],
+      ...input,
+      config: { initLocale: 'en', ...config },
+    });
+
+    const codes = (collection: { diagnostics: { code: string }[] }) => collection.diagnostics.map(({ code }) => code);
+
+    it('registers a seeded and a loaded document with the merged payload of its leaves', async () => {
+      const collection = await run({
+        translations: { en: { intro: { welcome: doc(['Hi {{name}}', ' and {{name}} of {{count}}'], ['plain']), title: 'Title' } } },
+        loaders: [{ namespace: 'page', locale: 'en', loader: loader({ terms: doc(['Terms']) }) }],
+      });
+
+      expect(collection.diagnostics).toEqual([]);
+      expect(collection.documents).toEqual([
+        expect.objectContaining({ key: 'intro.welcome', params: [{ name: 'name' }, { name: 'count' }] }),
+        expect.objectContaining({ key: 'page.terms', params: [] }),
+      ]);
+      // `t`'s keys are what they were: every leaf stays a key of its own.
+      expect(collection.entries.map(({ key }) => key).sort()).toEqual([
+        'intro.title',
+        'intro.welcome.0.children.0.text',
+        'intro.welcome.0.children.1.text',
+        'intro.welcome.0.type',
+        'intro.welcome.1.children.0.text',
+        'intro.welcome.1.type',
+        'page.terms.0.children.0.text',
+        'page.terms.0.type',
+      ]);
+
+      const { contents } = emit(collection.entries, 'en', collection.skipped, collection.documents);
+
+      expect(contents).toContain([
+        'interface TranslationDocuments {',
+        "  'intro.welcome': {",
+        '    name: unknown;',
+        '    count: unknown;',
+        '  };',
+        "  'page.terms': never;",
+        '}',
+      ].join('\n'));
+      expect(contents).toContain([
+        '    schema: TranslationSchema;',
+        '    documents: TranslationDocuments;',
+        '    tree: {',
+      ].join('\n'));
+      expect(contents.split('\n').some((line) => /^\s*(import|export)\b/.test(line))).toBe(false);
+    });
+
+    it('writes the same bytes as before when no document is recognised', async () => {
+      const config = { translations: { en: { title: 'Hi {{name}}', list: ['a', 'b'], nested: { a: 'b' } } } };
+      const without = await run(config, { documents: undefined });
+      const withDetector = await run(config);
+
+      expect(withDetector.documents ?? []).toEqual([]);
+      expect(withDetector.diagnostics).toEqual([]);
+      expect(emit(withDetector.entries, 'en', withDetector.skipped, withDetector.documents).contents).toBe(emit(without.entries, 'en', without.skipped).contents);
+      expect(emit(without.entries, 'en', without.skipped, []).contents).toBe(emit(without.entries, 'en', without.skipped).contents);
+    });
+
+    it('leaves a document payload unchecked in keys-only mode', async () => {
+      const collection = await run({ translations: { en: { welcome: doc(['Hi {{name}}']) } } }, { extract: null });
+
+      expect(collection.documents).toEqual([expect.objectContaining({ key: 'welcome', params: null })]);
+      expect(emit(collection.entries, 'en', [], collection.documents).contents).toContain("  'welcome': any;");
+    });
+
+    it('does not look for a document inside one', async () => {
+      // A detector that takes any list would take the inner `children` too.
+      const lists = (value: unknown) => (Array.isArray(value) ? ['0.children.0.text'] : null);
+      const collection = await run({ translations: { en: { welcome: doc(['Hi']) } } }, { documents: [{ from: 'lists', detect: lists }] });
+
+      expect(collection.documents?.map(({ key }) => key)).toEqual(['welcome']);
+    });
+
+    it('lets a string key win over a document of the same key, and says so', async () => {
+      const collection = await run({ translations: { en: { intro: { welcome: doc(['Hi {{name}}']) }, 'intro.welcome': 'Hi' } } });
+
+      expect(collection.documents ?? []).toEqual([]);
+      expect(collection.entries.map(({ key }) => key)).toContain('intro.welcome');
+      expect(collection.diagnostics).toEqual([{
+        code: 'format-mismatch',
+        message: "'intro.welcome' is a document of '@fixture/slate' and a string in 'en': the string key is typed, and the document is not registered.",
+      }]);
+    });
+
+    it.each([
+      ['a string', 'Terms', 'a string'],
+      ['an object', { a: 'Terms' }, 'an object'],
+      ['another format\'s document', { md: '**Terms**' }, "a document of '@fixture/markdown'"],
+    ])('reports a document that another locale holds as %s', async (_, other, named) => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ title: 'x', terms: doc(['Terms of {{site}}', 'More']) }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ title: 'x', terms: other }) },
+        ],
+      }, { documents: [SLATE, MARKDOWN] });
+
+      expect(collection.documents?.map(({ key }) => key)).toEqual(['page.terms']);
+      expect(collection.diagnostics).toEqual([{
+        code: 'format-mismatch',
+        message: `'page.terms' is a document of '@fixture/slate' in 'en' and ${named} in 'cs'.`,
+      }]);
+    });
+
+    it.each([
+      ['a string', 'Terms', 'a string'],
+      ['an object', { a: 'Terms' }, 'an object'],
+    ])('reports a document another locale holds where the reference holds %s', async (_, reference, named) => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ title: 'x', terms: reference }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ title: 'x', terms: doc(['Podmínky']) }) },
+        ],
+      });
+
+      expect(collection.documents ?? []).toEqual([]);
+      expect(collection.diagnostics).toEqual([{
+        code: 'format-mismatch',
+        message: `'page.terms' is ${named} in 'en' and a document of '@fixture/slate' in 'cs'.`,
+      }]);
+    });
+
+    it('compares the documents of two locales, not their leaves', async () => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ terms: doc(['Terms', 'More'], ['Even more']) }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ terms: doc(['Podmínky']) }) },
+        ],
+      });
+
+      expect(collection.diagnostics).toEqual([]);
+    });
+
+    it('reports a document another locale lacks once, by its key', async () => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ title: 'x', terms: doc(['Terms', 'More']) }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ title: 'x' }) },
+        ],
+      });
+
+      expect(collection.diagnostics).toEqual([{
+        code: 'key-missing',
+        message: "'cs' lacks 1 key the reference 'en' has: 'page.terms'.",
+      }]);
+    });
+
+    it('reports a document only another locale has once, by its key', async () => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ title: 'x' }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ title: 'x', terms: doc(['Podmínky', 'Více']) }) },
+        ],
+      });
+
+      expect(collection.diagnostics).toEqual([{
+        code: 'key-extra',
+        message: "'cs' has 1 key 'en' lacks, so no type names them: 'page.terms'.",
+      }]);
+    });
+
+    it.each(['cs', 'en'])('compares no document of a namespace skipped in %s', async (skippedIn) => {
+      const requestStore = async () => {
+        throw new Error('Could not get the request store. This is an internal error.');
+      };
+      const post = (locale: string) => ({ namespace: 'post', locale, loader: locale === skippedIn ? requestStore : loader({ body: doc(['Body']) }) });
+      const collection = await run({
+        loaders: [{ namespace: 'home', locale: ['en', 'cs'], loader: loader({ title: 'x' }) }, post('en'), post('cs')],
+      });
+
+      expect(codes(collection)).toEqual(['loader-skipped']);
+    });
+
+    it('counts a missing document the fallback locale holds as rendered from it', async () => {
+      const collection = await run({
+        fallbackLocale: 'en',
+        loaders: [
+          { namespace: 'a', locale: 'en', loader: loader({ title: 'x', t: 'x', body: doc(['Body']) }) },
+          { namespace: 'a', locale: 'cs', loader: loader({ title: 'x' }) },
+        ],
+      });
+
+      expect(collection.diagnostics).toEqual([{
+        code: 'key-missing',
+        message: "'cs' lacks 2 keys the reference 'en' has: 'a.body', 'a.t'. They render from 'en'.",
+      }]);
+    });
+
+    it('counts a missing document any locale of the fallback chain holds as rendered from it', async () => {
+      const lists: Record<string, string[]> = { sk: ['cs', 'en'], cs: ['en'], en: [] };
+      const collection = await run({
+        fallbackLocale: { sk: ['cs', 'en'], '*': 'en' },
+        loaders: [
+          { namespace: 'a', locale: 'en', loader: loader({ title: 'x', body: doc(['Body']) }) },
+          { namespace: 'a', locale: 'cs', loader: loader({ title: 'x', intro: doc(['Úvod']) }) },
+          { namespace: 'a', locale: 'sk', loader: loader({ title: 'x' }) },
+        ],
+      }, { resolveLoaders: resolveLoaders as DeriveInput['resolveLoaders'], matchLocale, fallbackLocales: (locale) => lists[locale] ?? [] });
+
+      expect(collection.diagnostics.filter(({ code }) => code === 'key-missing').map(({ message }) => message)).toEqual([
+        "'cs' lacks 1 key the reference 'en' has: 'a.body'. They render from 'en'.",
+        "'sk' lacks 1 key the reference 'en' has: 'a.body'. They render from 'cs' or 'en'.",
+      ]);
+    });
+
+    it.each(['preserveArrays', 'none', () => ({})])('registers no document under preprocess %s, and says so', async (preprocess) => {
+      const collection = await run({ preprocess, translations: { en: { welcome: doc(['Hi']) } } });
+
+      expect(collection.documents ?? []).toEqual([]);
+      expect(codes(collection)).toEqual(['documents-skipped']);
+    });
+
+    it('says nothing of preprocess when no detector is asked for', async () => {
+      const collection = await run({ preprocess: 'preserveArrays', translations: { en: { welcome: doc(['Hi']) } } }, { documents: undefined });
+
+      expect(collection.diagnostics).toEqual([]);
+    });
+
+    it('reads a value a detector throws on, or answers wrongly for, as no document', async () => {
+      const picky = (value: unknown, { key }: { key: string }) => {
+        if (key === 'thrown') throw new Error('unreadable');
+        if (key === 'wrong') return [1] as any;
+
+        return slate(value);
+      };
+      const collection = await run({ translations: { en: { thrown: doc(['a']), wrong: doc(['b']), fine: doc(['c']) } } }, { documents: [{ from: '@fixture/picky', detect: picky }] });
+
+      expect(collection.documents?.map(({ key }) => key)).toEqual(['fine']);
+      expect(collection.diagnostics).toEqual([{
+        code: 'extractor-threw',
+        message: "The '@fixture/picky' document detector threw on, or returned neither null nor a list of leaves for, 2 values, so they are no documents: 'thrown', 'wrong'.",
+        cause: new Error('unreadable'),
+      }]);
+    });
+
+    it('reports a detector that fails on every value once per locale', async () => {
+      const catalogue = { n: Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`k${index}`, { v: 'x' }])) };
+      const named = "'page', 'page.n', 'page.n.k0', 'page.n.k1', 'page.n.k2', 'page.n.k3', 'page.n.k4', 'page.n.k5', 'page.n.k6', 'page.n.k7' and 3 more";
+      const collection = await run({
+        loaders: [{ namespace: 'page', locale: ['en', 'cs'], loader: loader(catalogue) }],
+      }, { documents: [{ from: 'lazy', detect: () => undefined as any }] });
+
+      expect(collection.diagnostics).toEqual([
+        { code: 'extractor-threw', message: `The 'lazy' document detector threw on, or returned neither null nor a list of leaves for, 13 values, so they are no documents: ${named}.` },
+        { code: 'extractor-threw', message: `The 'lazy' document detector threw on, or returned neither null nor a list of leaves for, 13 values in 'cs', so they are no documents: ${named}.` },
+      ]);
+    });
+
+    it('passes the key and the locale to the detector', async () => {
+      const seen: unknown[] = [];
+
+      await run({ translations: { en: { a: { b: ['x'] } } } }, { documents: [{ from: 'x', detect: (_: unknown, context: unknown) => { seen.push(context); return null; } }] });
+
+      expect(seen).toEqual([{ key: 'a', locale: 'en' }, { key: 'a.b', locale: 'en' }]);
+    });
+
+    it('reports a detector that could not be read and keeps the rest', async () => {
+      const collection = await run({ translations: { en: { welcome: doc(['Hi']) } } }, {
+        documentsFailures: [{ message: "'@fixture/gone' could not be read." }],
+      });
+
+      expect(collection.documents?.map(({ key }) => key)).toEqual(['welcome']);
+      expect(collection.diagnostics).toEqual([{ code: 'extractor-unreadable', message: "'@fixture/gone' could not be read. Its documents are not registered." }]);
+    });
+
+    it('counts a missing key as rendered only where the fallback holds it in kind', async () => {
+      const collection = await run({
+        fallbackLocale: { sk: 'cs', '*': 'en' },
+        loaders: [
+          { namespace: 'a', locale: 'en', loader: loader({ title: 'x', s: 'str', body: doc(['Body']) }) },
+          { namespace: 'a', locale: 'cs', loader: loader({ title: 'x', s: doc(['Dokument']), body: 'text' }) },
+          { namespace: 'a', locale: 'sk', loader: loader({ title: 'x' }) },
+        ],
+      }, { resolveLoaders: resolveLoaders as DeriveInput['resolveLoaders'], matchLocale, fallbackLocales: (locale) => (locale === 'sk' ? ['cs'] : []) });
+
+      expect(collection.diagnostics.filter(({ code }) => code === 'key-missing').map(({ message }) => message)).toEqual([
+        "'sk' lacks 2 keys the reference 'en' has: 'a.body', 'a.s'.",
+      ]);
+    });
+
+    it('counts no document of a fallback locale whose catalogue could not be applied', async () => {
+      const probe = probeFactory();
+      const add = probe.addTranslations.bind(probe);
+
+      probe.addTranslations = (input: any) => {
+        if (input && Object.hasOwn(input, 'cs')) throw new Error('unappliable');
+
+        add(input);
+      };
+
+      const collection = await run({
+        loaders: [
+          { namespace: 'a', locale: 'en', loader: loader({ title: 'x', body: doc(['Body']) }) },
+          { namespace: 'a', locale: 'cs', loader: loader({ title: 'x', body: doc(['Tělo']) }) },
+          { namespace: 'a', locale: 'sk', loader: loader({ title: 'x' }) },
+        ],
+      }, { probe, fallbackLocales: (locale) => (locale === 'sk' ? ['cs'] : []) });
+
+      expect(collection.diagnostics.filter(({ code }) => code === 'key-missing').map(({ message }) => message)).toEqual([
+        "'sk' lacks 1 key the reference 'en' has: 'a.body'.",
+      ]);
+    });
+
+    it('counts the seeds of a fallback locale whose catalogue could not be applied', async () => {
+      const probe = probeFactory();
+      const add = probe.addTranslations.bind(probe);
+
+      probe.addTranslations = (input: any) => {
+        if (input && Object.hasOwn(input, 'cs') && Object.hasOwn(input.cs, 'a')) throw new Error('unappliable');
+
+        add(input);
+      };
+
+      const collection = await run({
+        translations: { en: { seeded: { s: 'x', body: doc(['Body']) } }, cs: { seeded: { s: 'x', body: doc(['Tělo']) } } },
+        loaders: [
+          { namespace: 'a', locale: 'en', loader: loader({ title: 'x' }) },
+          { namespace: 'a', locale: 'cs', loader: loader({ title: 'x', body: doc(['Tělo']) }) },
+          { namespace: 'a', locale: 'sk', loader: loader({ title: 'x' }) },
+        ],
+      }, { probe, fallbackLocales: (locale) => (locale === 'sk' ? ['cs'] : []) });
+
+      expect(collection.diagnostics.filter(({ code }) => code === 'key-missing').map(({ message }) => message)).toEqual([
+        "'sk' lacks 2 keys the reference 'en' has: 'seeded.body', 'seeded.s'. They render from 'cs'.",
+      ]);
+    });
+
+    it('looks past a fallback holding a value that is no string under a document key, as the extension does', async () => {
+      const lists: Record<string, string[]> = { sk: ['cs', 'en'], cs: ['en'], en: [] };
+      const collection = await run({
+        fallbackLocale: { sk: ['cs', 'en'], '*': 'en' },
+        loaders: [
+          { namespace: 'a', locale: 'en', loader: loader({ title: 'x', body: doc(['Body']) }) },
+          { namespace: 'a', locale: 'cs', loader: loader({ title: 'x', body: 0 }) },
+          { namespace: 'a', locale: 'sk', loader: loader({ title: 'x' }) },
+        ],
+      }, { resolveLoaders: resolveLoaders as DeriveInput['resolveLoaders'], matchLocale, fallbackLocales: (locale) => lists[locale] ?? [] });
+
+      expect(collection.diagnostics.filter(({ code }) => code === 'key-missing').map(({ message }) => message)).toEqual([
+        "'sk' lacks 1 key the reference 'en' has: 'a.body'. They render from 'cs' or 'en'.",
+      ]);
+    });
+
+    it('counts no document of a fallback that holds a string under the same key, which the extension reads first', async () => {
+      const collection = await run({
+        fallbackLocale: { sk: 'cs', '*': 'en' },
+        loaders: [
+          { namespace: 'a', locale: 'en', loader: loader({ title: 'x', p: { body: doc(['Body']) } }) },
+          { namespace: 'a', locale: 'cs', loader: loader({ title: 'x', p: { body: doc(['Tělo']) }, 'p.body': 'text' }) },
+          { namespace: 'a', locale: 'sk', loader: loader({ title: 'x' }) },
+        ],
+      }, { resolveLoaders: resolveLoaders as DeriveInput['resolveLoaders'], matchLocale, fallbackLocales: (locale) => (locale === 'sk' ? ['cs'] : []) });
+
+      expect(collection.diagnostics.filter(({ code }) => code === 'key-missing').map(({ message }) => message)).toEqual([
+        "'sk' lacks 1 key the reference 'en' has: 'a.p.body'.",
+      ]);
+    });
+
+    it('reports no mismatch between two locales that hold a document and a string under one key alike', async () => {
+      const catalogue = { title: 'x', a: { b: doc(['Hi']) }, 'a.b': 'Hi' };
+      const collection = await run({ loaders: [{ namespace: 'page', locale: ['en', 'cs'], loader: loader(catalogue) }] });
+
+      expect(collection.diagnostics).toEqual([{
+        code: 'format-mismatch',
+        message: "'page.a.b' is a document of '@fixture/slate' and a string in 'en': the string key is typed, and the document is not registered.",
+      }]);
+    });
+
+    it('registers no document under a namespace skipped in the reference, whose keys the schema leaves open', async () => {
+      const requestStore = async () => {
+        throw new Error('Could not get the request store. This is an internal error.');
+      };
+      const collection = await run({
+        translations: { en: { post: { body: doc(['Hi {{name}}']) } } },
+        loaders: [{ namespace: 'home', locale: 'en', loader: loader({ title: 'x' }) }, { namespace: 'post', locale: 'en', loader: requestStore }],
+      });
+
+      expect(collection.documents ?? []).toEqual([]);
+      expect(codes(collection)).toEqual(['loader-skipped']);
+    });
+
+    it('leaves a document payload unchecked when its detector names a leaf that is no key', async () => {
+      const collection = await run({ translations: { en: { welcome: doc(['Hi {{name}}']) } } }, { documents: [{ from: 'nope', detect: (value: unknown) => (slate(value) ? ['nope'] : null) }] });
+
+      expect(collection.documents).toEqual([expect.objectContaining({ key: 'welcome', params: null })]);
+    });
+
+    it('reads keys thousands of segments deep with a detector in time linear in the catalogue', async () => {
+      // Each key one level below the last: a cost per prefix of each key
+      // is cubic in the depth here.
+      const depth = 2000;
+      const chain = (text: string) => {
+        const root: Record<string, unknown> = {};
+        let node = root;
+
+        for (let level = 0; level < depth; level += 1) {
+          node.v = `${text} ${level}`;
+          node = (node.n = {});
+        }
+
+        return root;
+      };
+      // The core's own flattening: the suite's probe is quadratic in the keys.
+      const translations: Record<string, Record<string, unknown>> = {};
+      const probe = {
+        translations,
+        addTranslations: (input: Record<string, unknown>) => Object.keys(input).forEach((locale) => {
+          translations[locale] = { ...translations[locale], ...toDotNotation(input[locale] as Record<string, unknown>) };
+        }),
+      };
+      const started = performance.now();
+      // Loaded, not seeded: a locale only seeded is not compared.
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ deep: chain('en'), welcome: doc(['Hi']) }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ deep: chain('cs'), welcome: doc(['Ahoj']) }) },
+        ],
+      }, { probe: probe });
+
+      expect(collection.documents?.map(({ key }) => key)).toEqual(['page.welcome']);
+      expect(collection.diagnostics).toEqual([]);
+      // Measured at 5 s with a cost per prefix of each key, at under 0.1 s without.
+      expect(performance.now() - started).toBeLessThan(1500);
     });
   });
 });

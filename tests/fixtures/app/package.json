@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@fixture/catalogue": "*",
+    "@fixture/documents": "*",
     "@fixture/i18n": "*",
     "sveltekit-i18n": "*"
   }

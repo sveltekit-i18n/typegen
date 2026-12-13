@@ -13,11 +13,13 @@ export type CollectorInput = {
   /** The id the core the config runs on is served under. */
   core: string;
   extractParams?: Options.ExtractParams;
+  documents?: readonly Options.Documents[];
   referenceLocale?: string;
   checkLocales?: boolean;
 };
 
 const EXTRACTOR_NAME = 'extractParamsFactory';
+const DETECTOR_NAME = 'documentsFactory';
 
 /**
  * The extractor, built the way the app builds its parser.
@@ -51,20 +53,56 @@ const extractor = (options?: Options.ExtractParams): string[] => {
 };
 
 /**
+ * The document detectors, each built as the extractor is and degrading the
+ * same way: one that cannot be read registers none of its documents, and the
+ * rest are still asked.
+ */
+const detectors = (options: readonly Options.Documents[] = []): string[] => [
+  'const documents = [];',
+  'const documentsFailures = [];',
+  // Read as a config states it, which no type checks: one entry stated alone
+  // is read as a list of it, and an entry naming no module as a detector that
+  // cannot be read.
+  ...[options].flat().flatMap((entry: unknown) => {
+    const { from, name = DETECTOR_NAME, options: built } = (typeof entry === 'object' && entry !== null ? entry : {}) as Partial<Options.Documents>;
+
+    return typeof from !== 'string' ? [
+      '',
+      `documentsFailures.push({ message: ${literal("A 'documents' entry names no module in 'from'.")} });`,
+    ] : [
+      '',
+      'try {',
+      `  const detectorModule = await import(${literal(from)});`,
+      `  const factory = detectorModule[${literal(name)}];`,
+      `  const detect = typeof factory === 'function' ? factory(${literal(built)}) : undefined;`,
+      '',
+      "  if (typeof detect === 'function') {",
+      `    documents.push({ from: ${literal(from)}, detect });`,
+      '  } else {',
+      `    documentsFailures.push({ message: ${literal(`'${from}' has no '${name}' export that builds a document detector.`)} });`,
+      '  }',
+      '} catch (cause) {',
+      `  documentsFailures.push({ message: ${literal(`'${from}' could not be read.`)}, cause });`,
+      '}',
+    ];
+  }),
+];
+
+/**
  * The module the collection runs as.
  *
  * The environment it runs in is closed the moment the import returns, so a
  * loader invoked afterwards throws. Everything therefore happens at the top level,
  * under `await`, and only the finished result is read off the exports.
  *
- * The core is the copy the config runs on, and the extractor is imported by
- * bare specifier, so the APP's copies answer — the key set has to be the one
+ * The core is the copy the config runs on, and the extractor and the document
+ * detectors are imported by bare specifier, so the APP's copies answer — the key set has to be the one
  * the app's own versions produce.
  * `derive` is imported by `file:` URL instead: it is this package's code, it
  * carries no runes and no bare imports of its own, so the runner hands it
  * straight to the host runtime.
  */
-export const collectorSource = ({ config, configExport, derive, core, extractParams, referenceLocale, checkLocales }: CollectorInput): string => [
+export const collectorSource = ({ config, configExport, derive, core, extractParams, documents, referenceLocale, checkLocales }: CollectorInput): string => [
   `import * as configModule from ${literal(config)};`,
   `import { derive } from ${literal(derive)};`,
   '',
@@ -72,6 +110,7 @@ export const collectorSource = ({ config, configExport, derive, core, extractPar
   // the config's own imports reached.
   `const { I18n, utils: coreUtils, location: coreLocation } = await import(${literal(core)});`,
   ...extractor(extractParams),
+  ...detectors(documents),
   '',
   `const config = configModule[${literal(configExport)}];`,
   '',
@@ -100,6 +139,8 @@ export const collectorSource = ({ config, configExport, derive, core, extractPar
   `  checkLocales: ${literal(checkLocales)},`,
   '  extract,',
   '  extractorFailure,',
+  '  documents,',
+  '  documentsFailures,',
   `  referenceLocale: ${literal(referenceLocale)},`,
   '});',
   '',

@@ -74,6 +74,19 @@ export const table = (keys: number, shape: Shape): Table => {
   return { n: JSON.parse(JSON.stringify(tree)) };
 };
 
+/** A one-paragraph document holding `text`, as a rich-text extension delivers one. */
+export const document = (text: string) => [{ type: 'paragraph', children: [{ text }] }];
+
+/**
+ * `table(keys, 'namespaces')` with one message in four, the one taking
+ * `name`, a document holding it, whose leaf carries that parameter,
+ * so `keys / 4` documents, each two keys of the schema.
+ */
+export const withDocuments = (keys: number): Table => Object.fromEntries(Object.entries(table(keys, 'namespaces')).map(([namespace, leaves]) => [
+  namespace,
+  Object.fromEntries(Object.entries(leaves as Record<string, string>).map(([name, value]) => [name, Number(name.slice(1)) % 4 === 1 ? document(value) : value])),
+]));
+
 /** A key of `table(keys, shape)`, as `t` reads it. */
 export const key = (index: number, keys: number, shape: Shape): string => {
   if (shape === 'flat') return `k${index}`;

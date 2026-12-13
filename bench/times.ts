@@ -1,8 +1,8 @@
 import type { Collection } from '../src/types.js';
 
 import { record, time } from './collect.ts';
-import { of, SHAPES, SIZES } from './data.ts';
-import { collection, config, emit, extract, probe } from './subject.ts';
+import { of, SHAPES, SIZES, withDocuments } from './data.ts';
+import { collection, config, detector, emit, extract, probe } from './subject.ts';
 
 // Each size warms the code for the next, and the largest is timed once: a
 // generation derives and emits once per build and once per change.
@@ -21,4 +21,25 @@ for (const shape of SHAPES) {
 
     record(`emit, ${of(keys, shape)}`, 'time', 'ms', await time(() => emit(entries, referenceLocale), rounds(keys)));
   }
+}
+
+// A detector asks at every object or list of each locale, and a document's
+// payload merges its leaves'. A tree that reads no `documents` has no such
+// rows.
+let asked = false;
+
+await collection({
+  config: config(SIZES[0], 'namespaces', withDocuments(SIZES[0])),
+  probe: probe(),
+  extract,
+  documents: [{ ...detector, detect: (...args) => { asked = true; return detector.detect(...args); } }],
+});
+
+for (const keys of asked ? SIZES : []) {
+  const input = config(keys, 'namespaces', withDocuments(keys));
+  let derived: Collection | undefined;
+
+  record(`derive, ${of(keys, 'namespaces')}, one in four a document`, 'time', 'ms', await time(async () => { derived = await collection({ config: input, probe: probe(), extract, documents: [detector] }); }, rounds(keys)));
+
+  if (derived?.documents?.length !== keys / 4 || derived.diagnostics.length) throw new Error(`The collection of ${of(keys, 'namespaces')}, one in four a document, is not what it should be.`);
 }
