@@ -582,6 +582,38 @@ describe('a build that cannot derive the keys', () => {
 });
 
 describe('a dev server', () => {
+  it.skipIf(KIT_MAJOR < 3)('reads the generated files under the `outDir` SvelteKit is passed inline', async () => {
+    const outDir = resolve(APP, '.svelte-kit/elsewhere');
+
+    // No env modules at the default `outDir`, so only the ones under the inline one can serve.
+    await rm(GENERATED_DEV, { recursive: true, force: true });
+
+    const server = await serve({ config: 'src/lib/env.js', inlineKit: true, kitOutDir: '.svelte-kit/elsewhere' }, { PUBLIC_DYNAMIC: 'read', PUBLIC_STATIC: 'served' });
+
+    try {
+      await settle(async () => (await artifact().catch(() => '')).includes("'env.static-served': any;"));
+
+      expect(await artifact()).toContain("'env.dynamic-read': any;");
+      expect(server.output()).not.toContain('[config-unreadable]');
+    } finally {
+      await server.close();
+      await Promise.all([outDir, GENERATED_DEV].map((dir) => rm(dir, { recursive: true, force: true })));
+    }
+  });
+
+  it.skipIf(KIT_MAJOR < 3)('reads the generated files of the dev server it runs in', async () => {
+    const server = await serve({ config: 'src/lib/env.js' }, { PUBLIC_DYNAMIC: 'read', PUBLIC_STATIC: 'served' });
+
+    try {
+      await settle(async () => (await artifact().catch(() => '')).includes("'env.static-served': any;"));
+
+      expect(await artifact()).toContain("'env.dynamic-read': any;");
+      expect(server.output()).not.toContain('[config-unreadable]');
+    } finally {
+      await server.close();
+    }
+  });
+
   it('leaves a server that fails to start to the framework that runs it', async () => {
     const { stdout } = await run(process.execPath, invoke({ mode: 'serve', ...CONFIG, neighbours: ['failing'] }));
 

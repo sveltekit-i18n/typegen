@@ -39,7 +39,7 @@ const neighbours = {
   counted: { name: 'counted', buildStart() { if (this.environment?.name === 'client') console.log('client started'); } },
 };
 
-// A programmatic build that reads no config file and passes SvelteKit inline,
+// A programmatic build or dev server that reads no config file and passes SvelteKit inline,
 // with its options or, as `'bare'`, without any, which SvelteKit 2 then reads
 // from `svelte.config.js`; `kitOutDir` is its `outDir`. Imported once the app
 // is entered: SvelteKit 2 reads the working directory as its module loads.
@@ -59,7 +59,7 @@ const file = inlineKit ? { configFile: false } : configFile ? { configFile: reso
 
 if (mode === 'serve') {
   // Behind a framework's own server by default; `listen` starts Vite's.
-  const server = await createServer({ ...vite, root, plugins, logLevel: 'warn', server: { middlewareMode: !listen } }).catch((error) => {
+  const server = await createServer({ ...vite, root, plugins, logLevel: 'warn', ...file, server: { middlewareMode: !listen } }).catch((error) => {
     // A framework that handles its server failing to start keeps running.
     console.log(`caught: ${error.message}`);
   });

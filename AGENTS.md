@@ -183,9 +183,12 @@ Issues for this repo live in the `lib` tracker.
   their `configResolved` for the nested config overwrites the config the outer
   build later reads, the adapter never runs, and the build still exits zero.
   A config file supplies its own, with the options it passes Kit; a
-  programmatic build without one gets a fresh copy, without the options it
-  passed inline: SvelteKit 2 reads `svelte.config.js` again, SvelteKit 3 runs
-  on its defaults. The options Kit validated are not handed back to it:
+  programmatic build or dev server without one gets a fresh copy, without the
+  options it passed inline: SvelteKit 2 reads `svelte.config.js` again,
+  SvelteKit 3 runs on its defaults, but for the files it generated, which the
+  outer config's alias names: all of `<sveltekit:generated>` under a dev
+  server, whose files they all are, and the server options and env modules
+  under a build. The options Kit validated are not handed back to it:
   validating them again warns of every deprecated option at its default.
 - **The probe is built from the core the config runs on.** The collector
   watches the config's imports resolve and asks for the core afterwards, from
@@ -217,8 +220,7 @@ Issues for this repo live in the `lib` tracker.
   `ssr` environment start as a dev server's do — none that does not ask to —
   and the same hook points `<sveltekit:generated>/server.js` and
   `<sveltekit:generated>/env` at the build's own files, in the directory the
-  build's own alias names, since a nested Kit built anew runs on its
-  defaults: Kit writes the server
+  build's own alias names: Kit writes the server
   options in its `config` hook and the env modules as its plugins start, which
   this plugin's `buildStart`, ordered `post`, follows. A dev server beside the
   build keeps its own, and a dynamic variable reads `undefined`, as the
