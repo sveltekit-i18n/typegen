@@ -21,7 +21,10 @@ export const KEYS = 1_000;
 export const generation = async (cold: boolean) => {
   const { outFile } = writeCase(KEYS, 'namespaces');
   const resolved = await resolveConfig({ root: APP, logLevel: 'silent' }, 'build');
-  const { buildStart } = resolved.plugins.find(({ name }) => name === 'sveltekit-i18n-typegen') as Plugin;
+  const hook = (resolved.plugins.find(({ name }) => name === 'sveltekit-i18n-typegen') as Plugin).buildStart;
+  // A function on the base, an ordered hook since the build's env modules are
+  // read.
+  const buildStart = typeof hook === 'object' ? hook.handler : hook;
 
   if (typeof buildStart !== 'function') throw new Error('The plugin generates in a hook of another shape.');
 

@@ -10,7 +10,7 @@ import typegen from '../../dist/index.js';
 // process are not independent — and the plugin's whole job happens inside a
 // nested pipeline of exactly those plugins. A spec therefore spawns this
 // script per case and reads the result off the filesystem and this output.
-const { mode, root, configFile, inlineKit = false, vite = {}, listen = false, restart = false, close = false, neighbours: named = [], ...options } = JSON.parse(process.argv[2]);
+const { mode, root, configFile, inlineKit = false, kitOutDir, typegenFirst = false, vite = {}, listen = false, restart = false, close = false, neighbours: named = [], ...options } = JSON.parse(process.argv[2]);
 
 // SvelteKit 2 reads `svelte.config.js` and the app template off the working
 // directory rather than off Vite's root, so the app has to be entered the way
@@ -41,17 +41,19 @@ const neighbours = {
 
 // A programmatic build that reads no config file and passes SvelteKit inline,
 // with its options or, as `'bare'`, without any, which SvelteKit 2 then reads
-// from `svelte.config.js`. Imported once the app is entered: SvelteKit 2 reads
-// the working directory as its module loads.
+// from `svelte.config.js`; `kitOutDir` is its `outDir`. Imported once the app
+// is entered: SvelteKit 2 reads the working directory as its module loads.
 const inlined = async () => {
   const [{ default: adapter }, { sveltekit }] = await Promise.all([import('@sveltejs/adapter-node'), import('@sveltejs/kit/vite')]);
 
-  return inlineKit === 'bare' ? sveltekit() : sveltekit({ adapter: adapter(), version: { name: 'fixture' } });
+  return inlineKit === 'bare' ? sveltekit() : sveltekit({ adapter: adapter(), version: { name: 'fixture' }, ...kitOutDir && { outDir: kitOutDir } });
 };
 
 const kit = inlineKit ? [await inlined()] : [];
 
-const plugins = configFile ? [] : [...kit, typegen(options), ...named.map((name) => neighbours[name])];
+// `typegenFirst` puts the plugin ahead of SvelteKit, where nothing but its own
+// hook order runs it after SvelteKit's.
+const plugins = configFile ? [] : [...(typegenFirst ? [typegen(options), ...kit] : [...kit, typegen(options)]), ...named.map((name) => neighbours[name])];
 
 const file = inlineKit ? { configFile: false } : configFile ? { configFile: resolve(root, configFile) } : {};
 

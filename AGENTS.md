@@ -211,14 +211,21 @@ Issues for this repo live in the `lib` tracker.
   under a build the nested config states its define, `__SVELTEKIT_DEV__`, as
   `false` in a `config` hook ordered after Kit's: `dev` is `false` in a
   production build, as in the app's own server bundle. SvelteKit 3 serves
-  `$app/*` and `$env` from the files it generates for `serve`; its plugins
-  write them as the config resolves and as they start, which a dev server does
-  for its client's alone, so the same hook starts every plugin of the `ssr`
-  environment (`server.perEnvironmentStartEndDuringDev`): the env modules then
-  call `set_env` with the build's mode's variables. Its server options are
-  written by a dev server alone, so the hook points
-  `<sveltekit:generated>/server.js` at the build's, which Kit writes in its
-  `config` hook. Under `vite dev` the app's server has written them all.
+  `$app/*` and `$env` from the files it generates for `serve`, in the
+  directory a dev server of the same app reads, and writes its env modules
+  there, for the mode it runs in, as its plugins start. So the plugins of the
+  `ssr` environment start as a dev server's do — none that does not ask to —
+  and the same hook points `<sveltekit:generated>/server.js` and
+  `<sveltekit:generated>/env` at the build's own files, in the directory the
+  build's own alias names, since a nested Kit built anew runs on its
+  defaults: Kit writes the server
+  options in its `config` hook and the env modules as its plugins start, which
+  this plugin's `buildStart`, ordered `post`, follows. A dev server beside the
+  build keeps its own, and a dynamic variable reads `undefined`, as the
+  build's server modules leave it until the server calls `set_env`. The
+  manifest stays the one the `serve` resolution writes: the build's holds
+  placeholders only its bundle fills. Under `vite dev` the app's server has
+  written them all.
 - **Never derive through `loadTranslations`.** `fetchTranslations` swallows a
   throwing loader by contract, which would turn one broken loader into a
   silently truncated schema. The loaders are called here, each against a

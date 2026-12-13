@@ -30,6 +30,16 @@ vi.mock('../../src/write.js', async (original) => ({
 
 const entry = (key: string, value: unknown, params: Entry['params'] = []): Entry => ({ key, value, params });
 
+type Hook = (...args: unknown[]) => unknown;
+
+// A plugin's hook as Vite calls it, whether it is a function or an object with
+// a handler.
+const hookOf = (plugin: Plugin, name: string): Hook | undefined => {
+  const hook = plugin[name as keyof Plugin] as Hook | { handler: Hook } | undefined;
+
+  return typeof hook === 'object' ? hook.handler : hook;
+};
+
 // The default normalization, standing in for the core's published helper.
 const sanitizeLocales = (...locales: unknown[]): string[] => locales.map(String);
 
@@ -1460,13 +1470,7 @@ describe('derive', () => {
 });
 
 describe('the build claim', () => {
-  type Hook = (...args: unknown[]) => unknown;
-
-  const call = (plugin: ReturnType<typeof typegen>, name: string, ...args: unknown[]) => {
-    const hook = plugin[name as keyof typeof plugin] as Hook | { handler: Hook } | undefined;
-
-    return (typeof hook === 'object' ? hook.handler : hook)?.call({ warn: () => {} }, ...args);
-  };
+  const call = (plugin: ReturnType<typeof typegen>, name: string, ...args: unknown[]) => hookOf(plugin, name)?.call({ warn: () => {} }, ...args);
 
   const instance = (root: string) => {
     const plugin = typegen({ config: 'src/i18n.js', outFile: 'schema.d.ts' });
@@ -1556,7 +1560,7 @@ describe('a dev server\'s generation', () => {
         environments: { client: { pluginContainer: { buildStart: async () => {} } } },
       };
       const hook = (name: 'configResolved' | 'configureServer' | 'buildStart', self: unknown, ...args: unknown[]) => (
-        (plugin[name] as (...rest: unknown[]) => unknown).call(self, ...args)
+        hookOf(plugin, name)?.call(self, ...args)
       );
 
       hook('configResolved', {}, { root, command: 'serve' });
@@ -1607,7 +1611,7 @@ describe('a dev server\'s generation', () => {
         environments: { client: { pluginContainer: { buildStart: async () => {} } } },
       };
       const hook = (name: 'configResolved' | 'configureServer' | 'buildStart', self: unknown, ...args: unknown[]) => (
-        (plugin[name] as (...rest: unknown[]) => unknown).call(self, ...args)
+        hookOf(plugin, name)?.call(self, ...args)
       );
 
       hook('configResolved', {}, { root, command: 'serve' });
@@ -1656,7 +1660,7 @@ describe('a dev server\'s generation', () => {
         environments: { client: { pluginContainer: { buildStart: async () => {} } } },
       };
       const hook = (name: 'configResolved' | 'configureServer' | 'buildStart', self: unknown, ...args: unknown[]) => (
-        (plugin[name] as (...rest: unknown[]) => unknown).call(self, ...args)
+        hookOf(plugin, name)?.call(self, ...args)
       );
 
       hook('configResolved', {}, { root, command: 'serve' });

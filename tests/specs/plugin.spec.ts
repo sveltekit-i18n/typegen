@@ -174,6 +174,45 @@ describe('a production build', () => {
       expect(await artifact()).toContain("'generated.asset': any;");
     });
 
+    it.skipIf(KIT_MAJOR < 3)('and leaves the variables a dev server generated alone', async () => {
+      const files = ['env/config.js', 'env/public/server.js', 'env/private/server.js'];
+
+      await mkdir(resolve(GENERATED_DEV, 'env/public'), { recursive: true });
+      await mkdir(resolve(GENERATED_DEV, 'env/private'), { recursive: true });
+      await Promise.all(files.map((file) => writeFile(resolve(GENERATED_DEV, file), `// A dev server wrote ${file}.\n`)));
+
+      const output = await build({ config: 'src/lib/env.js' }, { PUBLIC_DYNAMIC: 'read', PUBLIC_STATIC: 'inlined' });
+
+      expect(output).not.toContain('[config-unreadable]');
+      expect(await artifact()).toContain("'env.static-inlined': any;");
+
+      for (const file of files) expect(await readFile(resolve(GENERATED_DEV, file), 'utf8')).toBe(`// A dev server wrote ${file}.\n`);
+    });
+
+    it.skipIf(KIT_MAJOR < 3)('with the plugin ahead of SvelteKit\'s, once the build wrote its variables', async () => {
+      await rm(resolve(APP, '.svelte-kit/generated/build'), { recursive: true, force: true });
+
+      const output = await build({ config: 'src/lib/env.js', inlineKit: true, typegenFirst: true }, { PUBLIC_STATIC: 'inlined' });
+
+      expect(output).not.toContain('[config-unreadable]');
+      expect(await artifact()).toContain("'env.static-inlined': any;");
+    });
+
+    it.skipIf(KIT_MAJOR < 3)('from the build\'s own `outDir`, when SvelteKit is passed inline', async () => {
+      const outDir = resolve(APP, '.svelte-kit/elsewhere');
+
+      await build({ config: 'src/lib/env.js' }, { PUBLIC_STATIC: 'inlined' });
+
+      try {
+        const output = await build({ config: 'src/lib/env.js', inlineKit: true, kitOutDir: '.svelte-kit/elsewhere' }, { PUBLIC_STATIC: 'elsewhere' });
+
+        expect(output).not.toContain('[config-unreadable]');
+        expect(await artifact()).toContain("'env.static-elsewhere': any;");
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
+      }
+    });
+
     it.skipIf(KIT_MAJOR < 3)('with the app\'s own variables, dynamic and static', async () => {
       const output = await build({ config: 'src/lib/env.js' }, { PUBLIC_DYNAMIC: 'read', PUBLIC_STATIC: 'inlined' });
 
@@ -181,7 +220,8 @@ describe('a production build', () => {
 
       const contents = await artifact();
 
-      expect(contents).toContain("'env.dynamic-read': any;");
+      // Set by the server as it starts, which a build's modules wait for.
+      expect(contents).toContain("'env.dynamic-undefined': any;");
       expect(contents).toContain("'env.static-inlined': any;");
     });
   });
