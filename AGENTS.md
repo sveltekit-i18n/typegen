@@ -84,7 +84,7 @@ Issues for this repo live in the `lib` tracker.
 | `tests/fixtures/run.js` | runs the SHIPPED plugin over a fixture, per case, in its own process |
 | `tests/fixtures/app/` | a real SvelteKit app (adapter-node), several configs as several exports, in the form both majors read (SvelteKit 2 from 2.63): Kit's options inline in `vite.config.js`, no `svelte.config.js`, `#lib` as a subpath import, `$app/env`; it declares its dependencies, as the app's own server needs them declared to compile the core |
 | `tests/fixtures/classic/` | a SvelteKit 2 app in the form every SvelteKit 2 reads, and the only one before 2.62: its options in `svelte.config.js`, `$lib`, `$app/environment`; one case builds it, from its config file and from a bare inline `sveltekit()`, and is skipped on SvelteKit 3 |
-| `tests/fixtures/typing/` | `ok.ts` / `bad.ts` / `degrades.ts` / `skipped.ts` — deliberately broken TypeScript, excluded from `tsconfig` and from ESLint, typed by the cast on a 3.0 core; `registry/` holds the cases a 3.1 core types by the registration |
+| `tests/fixtures/typing/` | `ok.ts` / `bad.ts` / `degrades.ts` / `skipped.ts` — deliberately broken TypeScript, excluded from `tsconfig` and from ESLint, typed by the cast on a 3.0 core; `registry/` holds the cases a 3.1 core types by the registration; `dist.ts` consumes the shipped declarations |
 | `bench/` | the benchmark: `run.ts` builds each tree's source with esbuild and runs it, one process per project and sample, and `compare.ts` reads each row against the base; `counts.ts`, `times.ts`, `cold.ts`, `generate.ts` (both through `build.ts`) and `dev.ts` measure its rows, `app/` is the SvelteKit app the last three run the plugin in |
 | `BENCH.md` | the benchmark of the last release, written into its release commit by `publish.yml` |
 
@@ -296,7 +296,9 @@ Issues for this repo live in the `lib` tracker.
   compiles what `emit` wrote, block included, against a 3.0 core through the
   cast (`sveltekit-i18n-3.0`, an aliased `sveltekit-i18n@3.0.0` with its own
   base, which ignores the registration, so only the cast types those cases)
-  and against the 3.1 cores through the registration.
+  and against the 3.1 cores through the registration, and compiles a
+  consumer of the shipped `dist/` declarations (`dist.ts`), read through the
+  package's own `exports`.
 - A fourth, `bench.spec.ts`, pins how the benchmark reads a row against its
   base (`bench/compare.ts`).
 - **`typing.spec.ts` runs `tsc` at `skipLibCheck: false`.** Two regression
