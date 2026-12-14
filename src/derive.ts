@@ -9,11 +9,15 @@ type Descriptor = { namespace?: unknown; key?: unknown; locale?: string; routes?
 /** One locale and one namespace, the shape the core's `resolveLoaders` hands back. */
 type Loader = { namespace: unknown; locale: string; routes?: unknown; loader?: Descriptor['loader'] };
 
+/** A locale, or the map of locales per locale a 3.5 core takes in its place. */
+type Selection = string | { readonly [locale: string]: string | readonly string[] };
+
 type Config = {
   loaders?: readonly unknown[];
   translations?: Record<string, unknown>;
+  defaultLocale?: Selection;
   initLocale?: string;
-  fallbackLocale?: string;
+  fallbackLocale?: Selection;
   preprocess?: unknown;
   log?: unknown;
   sanitizeLocales?: boolean | ((locale: string) => string);
@@ -63,6 +67,13 @@ export type DeriveInput = {
    * stated locale on one the config serves. A 3.0 core has none.
    */
   matchLocale?: (requested: string, available: readonly string[]) => string | undefined;
+  /**
+   * The `fallbackLocales` of an instance the app's copy of the core built
+   * from the config's `fallbackLocale` and `sanitizeLocales`: the locales a
+   * key missing from a locale is read in. A core before 3.5 has none, and
+   * takes a `fallbackLocale` that is a locale alone, which is read here.
+   */
+  fallbackLocales?: (locale: string) => readonly string[];
   /** Where the core the config runs on was found, for a diagnostic to name. */
   coreLocation?: string | null;
   /** Whether the other locales are loaded and compared with the reference. Defaults to `true`. */
@@ -244,13 +255,35 @@ const withDeadline = async <T>(work: Promise<T>, after: number): Promise<T> => {
   }
 };
 
+const FOR_ALL = '*';
+
+// The locales a `defaultLocale` or a `fallbackLocale` names for every locale:
+// the one it is, or those its map lists under `'*'`.
+const namedForAll = (stated: unknown): string[] => {
+  if (typeof stated === 'string') return [stated];
+
+  if (!isObject(stated) || Array.isArray(stated) || !Object.hasOwn(stated, FOR_ALL)) return [];
+
+  return [stated[FOR_ALL]].flat().filter((locale): locale is string => typeof locale === 'string');
+};
+
+// Whether a `defaultLocale` names a locale at all, under any key: the core
+// then selects by it alone.
+const statesLocale = (stated: unknown): boolean => (
+  typeof stated === 'string'
+    ? Boolean(stated)
+    : isObject(stated) && !Array.isArray(stated) && Object.entries(stated).some(([key, locales]) => key && [locales].flat().some((locale) => locale && typeof locale === 'string'))
+);
+
 /**
  * The locale whose catalogue defines the key set. A config's own starting point
  * is the best guess at the catalogue its author keeps complete. `/kit` reads it
  * as a candidate it matches to a served locale (`en-US` serves `en`), and so
- * does this; a `referenceLocale` asked for is only sanitized. `unserved` names
- * the stated locale matched when none is served as stated, which an instance
- * built without `/kit` does not match.
+ * does this; a `referenceLocale` asked for is only sanitized. A config that
+ * states `defaultLocale` is read as spelled, as the core and `/kit` read it:
+ * the first stated locale it serves, else the first locale the config names.
+ * `unserved` names the stated locale matched when none is served as stated,
+ * which an instance built without `/kit` does not match.
  */
 const pickReference = (
   config: Config,
@@ -261,17 +294,23 @@ const pickReference = (
 ): { reference?: string; unserved?: string } => {
   if (requested) return { reference: sanitize(requested) };
 
-  const stated = [config.initLocale, config.fallbackLocale].filter((locale): locale is string => !!locale).map(sanitize);
+  const defaults = namedForAll(config.defaultLocale).filter(Boolean).map(sanitize);
+  const stated = [...defaults, ...[...namedForAll(config.initLocale), ...namedForAll(config.fallbackLocale)].filter(Boolean).map(sanitize)];
+  const served = [...new Set([...loaders.map(({ locale }) => locale), ...Object.keys(config.translations ?? {}).map(sanitize)])];
+  const spelled = stated.find((locale) => served.includes(locale));
 
-  if (stated.length) {
-    const served = [...new Set([...loaders.map(({ locale }) => locale), ...Object.keys(config.translations ?? {}).map(sanitize)])];
+  const selects = statesLocale(config.defaultLocale);
+
+  if (selects && spelled) return { reference: spelled };
+
+  if (!selects && stated.length) {
     const matched = stated.map((locale) => [locale, served.includes(locale) ? locale : match?.(locale, served)] as const).find(([, locale]) => locale !== undefined);
 
     if (!matched) return { reference: stated[0] };
 
     const [candidate, reference] = matched;
 
-    return stated.some((locale) => served.includes(locale)) ? { reference } : { reference, unserved: candidate };
+    return spelled ? { reference } : { reference, unserved: candidate };
   }
 
   const fromTranslations = Object.keys(config.translations ?? {})[0];
@@ -325,6 +364,7 @@ export const derive = async ({
   sanitizeLocales,
   resolveLoaders,
   matchLocale,
+  fallbackLocales,
   coreLocation,
   checkLocales = true,
   extract,
@@ -511,7 +551,10 @@ export const derive = async ({
   const comparable = !failures.length && (entries.length > 0 || referenceSkipped.length > 0);
   // A namespace skipped in any locale is left out on both sides.
   const referenceKeys = new Set(Object.keys(table).filter((key) => !isSkipped(key)));
-  const fallback = config.fallbackLocale ? sanitize(config.fallbackLocale) : undefined;
+  const stated = typeof config.fallbackLocale === 'string' ? [sanitize(config.fallbackLocale)] : [];
+  const fallbacksOf = (locale: string): readonly string[] => (
+    fallbackLocales ? fallbackLocales(locale) : stated.filter((fallback) => fallback !== locale)
+  );
 
   const compare = (locale: string): Diagnostic.T[] => {
     if (unapplied.has(locale)) {
@@ -536,9 +579,10 @@ export const derive = async ({
     const own = new Set(keys);
     const missing = [...referenceKeys].filter((key) => !own.has(key)).sort();
     const extra = keys.filter((key) => !referenceKeys.has(key)).sort();
-    const fallbackTable = fallback && fallback !== locale ? probe.translations[fallback] ?? {} : {};
-    const covered = missing.filter((key) => Object.hasOwn(fallbackTable, key)).length;
-    const rendered = covered === 0 ? '' : ` ${covered === missing.length ? 'They' : `${covered} of them`} render from '${fallback}'.`;
+    const fallbacks = fallbacksOf(locale);
+    const tables = fallbacks.map((fallback) => probe.translations[fallback] ?? {});
+    const covered = missing.filter((key) => tables.some((fallbackTable) => Object.hasOwn(fallbackTable, key))).length;
+    const rendered = covered === 0 ? '' : ` ${covered === missing.length ? 'They' : `${covered} of them`} render from ${fallbacks.map((fallback) => `'${fallback}'`).join(' or ')}.`;
 
     return [
       ...(missing.length ? [{
