@@ -244,3 +244,13 @@ describe('the registration, compiled against a 3.1 core', () => {
     expect(errorsIn(output, 'twice.ts')).toEqual([expect.stringContaining('error TS2717')]);
   });
 });
+
+// What a consumer of the package compiles: the declarations tsup wrote to
+// `dist/`, read through the package's own `exports`.
+describe('the shipped declarations', () => {
+  it('type the plugin and the public types', async () => {
+    await writeFile(SCHEMA, placeholder(), 'utf8');
+
+    expect(await compile('dist.ts')).toBe('');
+  });
+});
