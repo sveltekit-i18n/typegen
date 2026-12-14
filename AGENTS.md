@@ -319,6 +319,13 @@ Issues for this repo live in the `lib` tracker.
   and `npx vitest run tests/specs/plugin.spec.ts`; `npm ci` puts SvelteKit 2
   back. The case over `tests/fixtures/classic/` reads the installed SvelteKit's
   major and runs on SvelteKit 2 only.
+- **`tests.yml` runs Node 22, 24 and 26**, on Linux and Windows, and Node 24
+  on macOS. Its `TypeScript` job installs TypeScript 6 and the current 7 over
+  the lockfile's: on 6 the whole suite runs; 7 ships no compiler API, which
+  tsup's declarations and ESLint use, so its leg builds on the lockfile's
+  TypeScript first, for the declarations `typing.spec.ts` compiles, and runs
+  that spec alone, which calls the `tsc` binary. SvelteKit 3 accepts 7 only
+  from 7.1, so the `Kit-3` job stays on 6.
 - The suite runs against base 3.4, and the fixture app against the base its
   `sveltekit-i18n` pins. The 3.0 path — no `resolveLoaders` in the core's
   `/utils` — is covered in process, by calling `derive` without it; the
