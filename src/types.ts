@@ -50,7 +50,8 @@ export namespace Options {
     configExport?: string;
     /**
      * The locale whose catalogue defines the key set. Defaults to the config's
-     * `initLocale`, then its `fallbackLocale`, then the first locale it names.
+     * `defaultLocale`, then its `initLocale`, then its `fallbackLocale` (of a
+     * map, the locales it lists under `'*'`), then the first locale it names.
      * Other locales are not unioned in: one catalogue is the source of truth,
      * as every comparable generator does it.
      */

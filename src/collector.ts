@@ -82,6 +82,10 @@ export const collectorSource = ({ config, configExport, derive, core, extractPar
   // locale: `derive` hands it every table under the locale the core files it
   // under, and a second pass is not a no-op for every `sanitizeLocales`.
   'const probe = new I18n({ preprocess: config?.preprocess, sanitizeLocales: false, log: config?.log });',
+  // What a missing key is read in is the core's to say, from the config's
+  // own `fallbackLocale`, which nothing loads here: this instance has no
+  // loader.
+  'const { fallbackLocales } = new I18n({ fallbackLocale: config?.fallbackLocale, sanitizeLocales: config?.sanitizeLocales, log: config?.log });',
   '',
   'export const collection = await derive({',
   '  probe,',
@@ -91,6 +95,7 @@ export const collectorSource = ({ config, configExport, derive, core, extractPar
   '  sanitizeLocales: coreUtils.sanitizeLocales,',
   '  resolveLoaders: coreUtils.resolveLoaders,',
   '  matchLocale: coreUtils.matchLocale,',
+  '  fallbackLocales,',
   '  coreLocation,',
   `  checkLocales: ${literal(checkLocales)},`,
   '  extract,',

@@ -857,6 +857,41 @@ describe('derive', () => {
     expect(await run({ loaders: [{ namespace: 'x', locale: 'sk', loader: loader({ a: '1' }) }] })).toBe('sk');
   });
 
+  it('reads defaultLocale before initLocale and fallbackLocale', async () => {
+    const run = async (config: any) => (await derive({ probe: probeFactory(), sanitizeLocales, extract: null, config })).referenceLocale;
+    const translations = { de: {}, en: {}, cs: {} };
+
+    expect(await run({ defaultLocale: 'cs', initLocale: 'de', fallbackLocale: 'en', translations })).toBe('cs');
+    expect(await run({ defaultLocale: { sk: 'de', '*': 'cs' }, fallbackLocale: 'en', translations })).toBe('cs');
+    expect(await run({ defaultLocale: { '*': ['pl', 'cs'] }, fallbackLocale: 'en', translations })).toBe('cs');
+    expect(await run({ defaultLocale: { sk: 'cs' }, fallbackLocale: 'en', translations })).toBe('en');
+  });
+
+  it('reads a stated defaultLocale as spelled, as the core does', async () => {
+    const run = async (config: any) => derive({ probe: probeFactory(), sanitizeLocales, extract: null, config });
+    const translations = { de: { a: '1' }, en: { a: '1' }, cs: { a: '1' } };
+
+    const regional = await run({ defaultLocale: 'en-US', translations });
+
+    expect(regional.referenceLocale).toBe('de');
+    expect(regional.diagnostics).toEqual([]);
+    expect((await run({ defaultLocale: { '*': 'en-US' }, initLocale: 'en-GB', fallbackLocale: 'cs', translations })).referenceLocale).toBe('cs');
+
+    const keyed = await run({ defaultLocale: { sk: 'cs' }, initLocale: 'en-US', translations });
+
+    expect(keyed.referenceLocale).toBe('de');
+    expect(keyed.diagnostics).toEqual([]);
+  });
+
+  it('reads the locales a fallbackLocale map lists for every locale', async () => {
+    const run = async (config: any) => (await derive({ probe: probeFactory(), sanitizeLocales, extract: null, config })).referenceLocale;
+    const translations = { de: {}, en: {}, cs: {} };
+
+    expect(await run({ fallbackLocale: { sk: 'cs', '*': 'en' }, translations })).toBe('en');
+    expect(await run({ fallbackLocale: { '*': ['pl', 'cs'] }, translations })).toBe('cs');
+    expect(await run({ fallbackLocale: { sk: 'cs' }, translations })).toBe('de');
+  });
+
   it('takes the served locale a regional initLocale negotiates to, as /kit does', async () => {
     const collection = await derive({
       probe: probeFactory(),
@@ -1140,6 +1175,34 @@ describe('derive', () => {
       });
 
       expect(collection.diagnostics.map(({ message }) => message)).toEqual(["'de' lacks 1 key the reference 'cs' has: 'n.b'. They render from 'en'."]);
+    });
+
+    it('reads the fallback of each locale from the core', async () => {
+      const lists: Record<string, string[]> = { sk: ['cs', 'en'], de: ['en'], en: [], cs: ['en'] };
+      const collection = await deriveWith({
+        probe: probeFactory(),
+        sanitizeLocales,
+        resolveLoaders: resolveLoaders as DeriveInput['resolveLoaders'],
+        matchLocale,
+        fallbackLocales: (locale) => lists[locale],
+        extract: null,
+        config: {
+          fallbackLocale: { sk: ['cs', 'en'], '*': 'en' },
+          loaders: [
+            { namespace: 'n', locale: 'en', loader: async () => ({ a: 'x', b: 'x', c: 'x' }) },
+            { namespace: 'n', locale: 'cs', loader: async () => ({ a: 'x', b: 'x', only: 'x' }) },
+            { namespace: 'n', locale: 'sk', loader: async () => ({ a: 'x' }) },
+            { namespace: 'n', locale: 'de', loader: async () => ({ a: 'x', only: 'x' }) },
+          ],
+        },
+      });
+
+      expect(collection.referenceLocale).toBe('en');
+      expect(collection.diagnostics.filter(({ code }) => code === 'key-missing').map(({ message }) => message)).toEqual([
+        "'cs' lacks 1 key the reference 'en' has: 'n.c'. They render from 'en'.",
+        "'sk' lacks 2 keys the reference 'en' has: 'n.b', 'n.c'. They render from 'cs' or 'en'.",
+        "'de' lacks 2 keys the reference 'en' has: 'n.b', 'n.c'. They render from 'en'.",
+      ]);
     });
 
     it('leaves a locale whose loader threw uncompared, and writes the schema', async () => {
