@@ -17,8 +17,8 @@ jobs:
       # cancel the rest.
       fail-fast: false
       matrix:
-        # The two maintained LTS lines; engines declares >=22.
-        node-version: [22, 24]
+        # The maintained LTS lines; engines declares >=22.
+        node-version: [22, 24, 26]
         # Windows is not a formality here: this package turns paths into
         # module ids, compares watcher paths against them and writes the
         # artifact by path, so a separator bug would only ever surface on this
@@ -29,6 +29,8 @@ jobs:
         exclude:
           - os: macOS-latest
             node-version: 22
+          - os: macOS-latest
+            node-version: 26
 
     steps:
       - name: Checkout
@@ -80,6 +82,53 @@ jobs:
 
       - name: Test
         run: npx vitest run tests/specs/plugin.spec.ts
+        env:
+          tests: true
+
+  # The TypeScript an app compiles the artifact and the shipped declarations
+  # with: 6 and the current 7, while the lockfile holds what the tools need.
+  # TypeScript 7 ships no compiler API, which the build and ESLint use, so its
+  # leg builds on the lockfile's TypeScript first, for the declarations the
+  # typing spec compiles, and then runs only that spec, which calls the `tsc`
+  # binary. SvelteKit 3 accepts 7 only from 7.1, so the Kit-3 job stays on 6.
+  TypeScript:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        typescript: [6, 7]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Build
+        if: matrix.typescript == 7
+        run: npm run build
+
+      - name: Install TypeScript ${{ matrix.typescript }}
+        run: npm install --no-save typescript@^${{ matrix.typescript }}
+
+      - name: Name the TypeScript
+        run: node -p "require('./node_modules/typescript/package.json').version"
+
+      - name: Test
+        if: matrix.typescript == 6
+        run: npm run test
+        env:
+          tests: true
+
+      - name: Compile the artifact
+        if: matrix.typescript == 7
+        run: npx vitest run tests/specs/typing.spec.ts
         env:
           tests: true
 
