@@ -28,25 +28,32 @@ const TSC = resolve(HERE, '../../node_modules/typescript/bin/tsc');
  * identifier, and a key a user redeclares differently is TS2717. Both would
  * pass here and break for a consumer who does not set the flag.
  */
-const OPTIONS = [
-  '--noEmit',
-  '--strict',
-  '--skipLibCheck', 'false',
-  '--target', 'es2022',
-  '--module', 'esnext',
-  '--moduleResolution', 'bundler',
-  '--isolatedModules',
-  '--verbatimModuleSyntax',
-];
+const OPTIONS = {
+  noEmit: true,
+  strict: true,
+  skipLibCheck: false,
+  target: 'es2022',
+  module: 'esnext',
+  moduleResolution: 'bundler',
+  isolatedModules: true,
+  verbatimModuleSyntax: true,
+};
 
 // A SvelteKit app checks its JavaScript too.
-const JS = ['--allowJs', '--checkJs'];
+const JS = { allowJs: true, checkJs: true };
+
+// A program of its own, never files on the command line: from TypeScript 6,
+// `tsc` refuses those while a tsconfig.json lies in the working directory or
+// above it, and 5.x has no flag to say it should ignore one.
+const PROGRAM = resolve(TYPING, 'tsconfig.typing.json');
 
 const compile = async (...files: string[]): Promise<string> => {
-  const options = files.some((file) => file.endsWith('.js')) ? [...OPTIONS, ...JS] : OPTIONS;
+  const compilerOptions = files.some((file) => file.endsWith('.js')) ? { ...OPTIONS, ...JS } : OPTIONS;
+
+  await writeFile(PROGRAM, JSON.stringify({ compilerOptions, files: [SCHEMA, ...files.map((file) => resolve(TYPING, file))] }), 'utf8');
 
   try {
-    await run(process.execPath, [TSC, ...options, SCHEMA, ...files.map((file) => resolve(TYPING, file))]);
+    await run(process.execPath, [TSC, '-p', PROGRAM]);
 
     return '';
   } catch (failure) {
@@ -72,7 +79,7 @@ const SCHEMA_ENTRIES: Entry[] = [
   entry('keys.only', 'Hi {{name}}', null),
 ];
 
-afterAll(() => Promise.all([rm(SCHEMA, { force: true }), rm(SECOND, { force: true })]));
+afterAll(() => Promise.all([rm(SCHEMA, { force: true }), rm(SECOND, { force: true }), rm(PROGRAM, { force: true })]));
 
 const errorsIn = (output: string, file: string): string[] => (
   output.split('\n').filter((line) => line.includes(`${file}(`) && /\(\d+,\d+\): error TS/.test(line))
