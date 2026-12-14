@@ -5,11 +5,12 @@
 /types
 
 # What the fixture apps generate when a spec builds them, and the artifact a
-# spec compiles against the published types.
+# spec compiles against the published types, with the program it compiles.
 tests/fixtures/app/src/i18n-schema.d.ts
 tests/fixtures/classic/src/i18n-schema.d.ts
 tests/fixtures/typing/schema.d.ts
 tests/fixtures/typing/second.d.ts
+tests/fixtures/typing/tsconfig.typing.json
 
 # What the benchmark builds, measures and writes for its app.
 /bench/out
