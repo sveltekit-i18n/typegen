@@ -58,8 +58,12 @@ The suite runs on Node only. Unlike the runtime packages there are no Bun and
 Deno legs: this never ships to a consumer's runtime. Windows IS in the matrix,
 because the package resolves module ids and writes paths.
 
-A release is planned with the rest of the family (base's §4, *Releases*):
-after `base` and the parsers, before `sveltekit-i18n`, whose examples run it.
+A release is planned with the rest of the family, in the order its
+dependency graph gives (base's §4, *Releases*): after `base` and after
+`sveltekit-i18n`, which this package's tests install, so its
+`devDependencies` and lockfile move to the released versions of both before
+its publish, even when it needs nothing they bring; `lib`'s examples, which
+run it, move to it afterwards.
 `README.md` is the npm page, so it describes the version being published,
 leaves out nothing it or the family brings, and each of its links resolves.
 
