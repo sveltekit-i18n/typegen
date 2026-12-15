@@ -4,7 +4,7 @@ on:
   workflow_call:
   workflow_dispatch:
   pull_request:
-    types: [opened,reopened,synchronize,ready_for_review]
+    types: [opened,reopened,synchronize]
   push:
     branches:
       - master
@@ -30,7 +30,7 @@ jobs:
       typescript-7: npx vitest run tests/specs/typing.spec.ts
 
   # The install the matrix runs is SvelteKit 2's; the plugin's own suite runs
-  # on SvelteKit 3 as well, on Linux and on Windows, where SvelteKit 3 reads its
+  # on SvelteKit 3 as well, on Linux and, off pull requests, on Windows, where SvelteKit 3 reads its
   # paths off the Vite root. SvelteKit 3 asks for TypeScript 6 once one is
   # installed, so it comes along, after the build.
   Kit-3:
@@ -42,7 +42,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Windows, as the matrix's, on every event but a pull request.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
 
     steps:
       - name: Checkout
