@@ -2,6 +2,11 @@ name: Tests
 
 on:
   workflow_call:
+    inputs:
+      # `platforms` from `platforms.yml`; a release runs every leg.
+      legs:
+        type: string
+        required: false
   workflow_dispatch:
   pull_request:
     types: [opened,reopened,synchronize]
@@ -21,6 +26,7 @@ jobs:
     if: github.event_name != 'push' || github.actor != 'automation-for-actions[bot]'
     uses: sveltekit-i18n/base/.github/workflows/matrix.yml@master
     with:
+      legs: ${{ inputs.legs || (github.event_name == 'push' && 'linux') || 'all' }}
       test: npm run test
       typescript-6: npm run test
       # TypeScript 7 ships no compiler API, which the build and ESLint use, so
@@ -36,8 +42,9 @@ jobs:
   Kit-3:
     # The automation app pushes nothing here but the release commit of
     # `publish.yml`, which changes only the version and BENCH.md, on the
-    # commit its `tests` job ran this on.
-    if: github.event_name != 'push' || github.actor != 'automation-for-actions[bot]'
+    # commit its `tests` job ran this on. It is a Linux leg, which
+    # `platforms.yml` leaves out.
+    if: inputs.legs != 'platforms' && (github.event_name != 'push' || github.actor != 'automation-for-actions[bot]')
     runs-on: ubuntu-latest
 
     steps:

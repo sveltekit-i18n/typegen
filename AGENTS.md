@@ -352,8 +352,9 @@ Issues for this repo live in the `lib` tracker.
 - **`tests.yml` runs the family's matrix**, base's reusable `matrix.yml`,
   with this package's commands: the suite on Linux on Node 22, 24 and 26, and
   a smoke test on macOS and on Windows on Node 24 (the build and two cases of
-  `plugin.spec.ts`), on a push to `master` and on a release, never on a pull
-  request. Its `TypeScript` legs install
+  `plugin.spec.ts`), on a push to `master`, from `platforms.yml`, so a macOS
+  job GitHub finds no runner for leaves the `Tests` badge alone, and on a
+  release, never on a pull request. Its `TypeScript` legs install
   TypeScript 6 and the current 7 over the lockfile's: on 6 the whole suite
   runs; 7 ships no compiler API, which tsup's declarations and ESLint use, so
   its leg builds on the lockfile's TypeScript first, for the declarations
