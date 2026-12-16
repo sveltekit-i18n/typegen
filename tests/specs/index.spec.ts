@@ -2061,7 +2061,7 @@ describe('the build claim', () => {
 
 describe('a dev server\'s generation', () => {
   // A generation writes the placeholder to disk before it collects, which a
-  // slow filesystem (Windows on CI) can stretch past `waitFor`'s default second.
+  // slow filesystem can stretch past `waitFor`'s default second.
   const generation = { timeout: 30_000 };
 
   it.each([

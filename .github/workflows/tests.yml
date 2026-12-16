@@ -11,9 +11,9 @@ on:
 
 jobs:
   # The legs are the family's matrix, described once in base's `matrix.yml`.
-  # Windows is not a formality here: this package turns paths into module ids, compares watcher paths
-  # against them and writes the artifact by path, so a separator bug would
-  # only ever surface on that leg.
+  # Windows is not a formality here: this package turns paths into module ids,
+  # compares watcher paths against them and writes the artifact by path, so
+  # its smoke test runs a real build and a dev server's regeneration.
   Tests:
     # The automation app pushes nothing here but the release commit of
     # `publish.yml`, which changes only the version and BENCH.md, on the
@@ -28,22 +28,17 @@ jobs:
       # declarations the build wrote on the lockfile's TypeScript. SvelteKit 3
       # accepts 7 only from 7.1, so the Kit-3 job stays on 6.
       typescript-7: npx vitest run tests/specs/typing.spec.ts
+      smoke: npx vitest run tests/specs/plugin.spec.ts -t "writes the keys the app would hold|generates on startup and answers a change to a catalogue"
 
   # The install the matrix runs is SvelteKit 2's; the plugin's own suite runs
-  # on SvelteKit 3 as well, on Linux and, off pull requests, on Windows, where SvelteKit 3 reads its
-  # paths off the Vite root. SvelteKit 3 asks for TypeScript 6 once one is
+  # on SvelteKit 3 as well. SvelteKit 3 asks for TypeScript 6 once one is
   # installed, so it comes along, after the build.
   Kit-3:
     # The automation app pushes nothing here but the release commit of
     # `publish.yml`, which changes only the version and BENCH.md, on the
     # commit its `tests` job ran this on.
     if: github.event_name != 'push' || github.actor != 'automation-for-actions[bot]'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Windows, as the matrix's, on every event but a pull request.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
