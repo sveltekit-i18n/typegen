@@ -56,7 +56,8 @@ there it skips loaders the config states.
 
 The suite runs on Node only. Unlike the runtime packages there are no Bun and
 Deno legs: this never ships to a consumer's runtime. Windows IS in the matrix,
-because the package resolves module ids and writes paths.
+because the package resolves module ids and writes paths: its smoke test runs
+a real build and a dev server's regeneration from `plugin.spec.ts`.
 
 A release is planned with the rest of the family, in the order its
 dependency graph gives (base's §4, *Releases*): after `base` and after
@@ -349,14 +350,15 @@ Issues for this repo live in the `lib` tracker.
   back. The case over `tests/fixtures/classic/` reads the installed SvelteKit's
   major and runs on SvelteKit 2 only.
 - **`tests.yml` runs the family's matrix**, base's reusable `matrix.yml`,
-  with this package's commands: the suite on Linux on Node 22, 24 and 26, on
-  macOS on Node 24 and on Windows on Node 26, on a push to `master` and on
-  a release, never on a pull request. Its `TypeScript` legs install
+  with this package's commands: the suite on Linux on Node 22, 24 and 26, and
+  a smoke test on macOS and on Windows on Node 24 (the build and two cases of
+  `plugin.spec.ts`), on a push to `master` and on a release, never on a pull
+  request. Its `TypeScript` legs install
   TypeScript 6 and the current 7 over the lockfile's: on 6 the whole suite
   runs; 7 ships no compiler API, which tsup's declarations and ESLint use, so
   its leg builds on the lockfile's TypeScript first, for the declarations
   `typing.spec.ts` compiles, and runs that spec alone, which calls the `tsc`
-  binary — on Linux, and on Windows after the suite. SvelteKit 3 accepts 7
+  binary, on Linux. SvelteKit 3 accepts 7
   only from 7.1, so the `Kit-3` job, which `tests.yml` keeps beside the
   matrix, stays on 6.
 - The suite runs against base 3.5, and the fixture app against the base its
