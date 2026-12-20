@@ -6,6 +6,7 @@ import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import type { Alias, AliasOptions, DevEnvironment, Plugin, ResolvedConfig } from 'vite';
 
 import { collectorSource } from './collector.js';
+import { duplicatesIn } from './json.js';
 import type { Collection, Options } from './types.js';
 
 const VIRTUAL = '\0virtual:sveltekit-i18n-typegen';
@@ -295,7 +296,15 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
       const evaluated = [...environment.runner.evaluatedModules.urlToIdModuleMap.values()]
         .filter(({ meta, exports }) => meta && !('externalize' in meta) && exports !== module);
 
-      return { collection: module.collection, dependencies: ofApp(evaluated.map(({ file }) => file)), reached: reached() };
+      const dependencies = ofApp(evaluated.map(({ file }) => file));
+      const duplicates = await duplicatesIn(dependencies, resolved.root);
+      const { collection } = module;
+
+      return {
+        collection: duplicates.length ? { ...collection, diagnostics: [...collection.diagnostics, ...duplicates] } : collection,
+        dependencies,
+        reached: reached(),
+      };
     } catch (cause) {
       return { cause, reached: reached() };
     } finally {

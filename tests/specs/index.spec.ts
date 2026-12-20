@@ -14,6 +14,7 @@ import type { Collected } from '../../src/collect.js';
 import { derive as deriveWith } from '../../src/derive.js';
 import type { DeriveInput } from '../../src/derive.js';
 import { emit, placeholder } from '../../src/emit.js';
+import { duplicateKeys, duplicatesIn } from '../../src/json.js';
 import { typegen } from '../../src/plugin.js';
 import type { Entry } from '../../src/types.js';
 import { writeIfChanged } from '../../src/write.js';
@@ -1105,6 +1106,146 @@ describe('derive', () => {
     expect(collection.entries.map(({ key }) => key).sort()).toEqual(['a', 'x.b']);
   });
 
+  describe('the catalogues', () => {
+    // Reads `{{name}}` and `{{name:kind}}`, enough to tell two messages apart.
+    const extract = ((value: unknown) => {
+      if (value === 'unreadable') throw new Error('unreadable');
+
+      return typeof value === 'string'
+        ? [...value.matchAll(/\{\{(\w+)(?::(\w+))?\}\}/g)].map(([, name, kind]) => ({ name, ...kind && { kind } }))
+        : [];
+    }) as DeriveInput['extract'];
+
+    const of = (collection: { diagnostics: { code: string; message: string }[] }, code: string) => (
+      collection.diagnostics.filter((one) => one.code === code).map(({ message }) => message)
+    );
+
+    it('reports a key two loaders of a locale deliver different values for', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract: null,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ title: 'A', same: 'S', nested: { a: '1' } }) },
+            { namespace: 'home', locale: 'en', loader: loader({ title: 'B', same: 'S', nested: { b: '2' } }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ title: 'A' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ title: { deep: 'B' } }) },
+          ],
+        },
+      });
+
+      expect(of(collection, 'key-conflict')).toEqual([
+        "More than one loader of 'en' delivers 1 key, and only one value of each is kept: 'home.title'.",
+        "More than one loader of 'cs' delivers 1 key, and only one value of each is kept: 'home.title'.",
+      ]);
+      expect(collection.entries.map(({ key }) => key).sort()).toEqual(['home.nested.a', 'home.nested.b', 'home.same', 'home.title']);
+    });
+
+    it('reads two lists of equal items as one value, as the core keeps either whole', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract: null,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: async () => ({ list: ['a', 'b'], rows: [{ a: '1' }, ['x']], other: ['a'] }) },
+            { namespace: 'home', locale: 'en', loader: async () => ({ list: ['a', 'b'], rows: [{ a: '1' }, ['x']], other: ['a', 'b'] }) },
+          ],
+        },
+      });
+
+      expect(of(collection, 'key-conflict')).toEqual([
+        "More than one loader of 'en' delivers 1 key, and only one value of each is kept: 'home.other'.",
+      ]);
+    });
+
+    it('reports a key spelled both dotted and nested, a seed\'s included, where the core joins keys', async () => {
+      const config = {
+        initLocale: 'en',
+        translations: { en: { home: { 'seeded.key': 'S' } } },
+        loaders: [{ namespace: 'home', locale: 'en', loader: loader({ 'a.b': '1', a: { b: '2' }, seeded: { key: 'L' }, list: ['x'], 'list.0': 'y' }) }],
+      };
+
+      const full = await derive({ probe: probeFactory(), sanitizeLocales, extract: null, config });
+
+      expect(of(full, 'key-collision')).toEqual([
+        "'en' spells 3 keys twice, as a dotted key and as nested objects, and only one value of each is kept: 'home.a.b', 'home.list.0', 'home.seeded.key'.",
+      ]);
+
+      const arrays = await derive({ probe: probeFactory(), sanitizeLocales, extract: null, config: { ...config, preprocess: 'preserveArrays' } });
+
+      expect(of(arrays, 'key-collision')).toEqual([
+        "'en' spells 2 keys twice, as a dotted key and as nested objects, and only one value of each is kept: 'home.a.b', 'home.seeded.key'.",
+      ]);
+
+      const none = await derive({ probe: probeFactory(), sanitizeLocales, extract: null, config: { ...config, preprocess: 'none' } });
+
+      expect(of(none, 'key-collision')).toEqual([]);
+    });
+
+    it('reports an empty message in the reference and in another locale', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract: null,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ title: '', body: 'Body', blank: ' ' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ title: 'Titulek', body: '', blank: ' ' }) },
+          ],
+        },
+      });
+
+      expect(of(collection, 'message-empty')).toEqual([
+        "'en' holds 1 key whose message is empty, so it renders nothing and no fallback is read: 'home.title'.",
+        "'cs' holds 1 key whose message is empty, so it renders nothing and no fallback is read: 'home.body'.",
+      ]);
+    });
+
+    it('reports a message whose parameters differ from the reference\'s', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ greeting: 'Hi {{name}}', count: '{{n:number}} items', same: '{{a}} {{b:string}}', loose: '{{x}}', odd: 'fine' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ greeting: 'Ahoj {{jmeno}}', count: '{{n:string}} položek', same: '{{b:string}} {{a:number}}', loose: '{{x:date}}', odd: 'unreadable' }) },
+          ],
+        },
+      });
+
+      expect(of(collection, 'param-mismatch')).toEqual([
+        "2 messages of 'cs' take other parameters than in 'en', which the schema types: 'home.count': 'n' is number in 'en' and string in 'cs'; 'home.greeting': lacks 'name', adds 'jmeno'.",
+      ]);
+      expect(of(collection, 'extractor-threw')).toEqual([
+        "The extractor threw on, or returned no parameter list for, 1 key in 'cs', so their parameters were not compared: 'home.odd'.",
+      ]);
+    });
+
+    it('compares no parameters without an extractor, nor where the reference\'s were not read', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract: ((value: unknown) => (value === 'unreadable' ? (() => { throw new Error('x'); })() : [])) as DeriveInput['extract'],
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ odd: 'unreadable' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ odd: '{{x}}' }) },
+          ],
+        },
+      });
+
+      expect(collection.diagnostics.map(({ code }) => code)).toEqual(['extractor-threw']);
+    });
+  });
+
   describe('through the core\'s resolveLoaders', () => {
     const run = (config: any, extra: Record<string, unknown> = {}) => derive({
       probe: probeFactory(),
@@ -1990,6 +2131,40 @@ describe('derive', () => {
       // Measured at 5 s with a cost per prefix of each key, at under 0.1 s without.
       expect(performance.now() - started).toBeLessThan(1500);
     });
+  });
+});
+
+describe('a JSON catalogue', () => {
+  it('names each key an object states twice, by its dotted path', () => {
+    const text = '{"a": 0, "a": 1, "b": {"c": [{"d": 1}, {"d": 2, "d": 3}]}, "e": "{\\"a\\": 1, \\"a\\": 2}", "f\\\\\\"": 0, "f\\\\\\"": 1, "__proto__": 0, "__proto__": 1}';
+
+    expect(JSON.parse(text)).toBeTruthy();
+    expect(duplicateKeys(text)).toEqual(['a', 'b.c.1.d', 'f\\"', '__proto__']);
+  });
+
+  it('scans a deep catalogue without recursion', () => {
+    const depth = 20_000;
+    const text = `${'{"a":'.repeat(depth)}{"b":1,"b":2}${'}'.repeat(depth)}`;
+
+    expect(duplicateKeys(text)).toEqual([`${'a.'.repeat(depth)}b`]);
+  });
+
+  it('reports the JSON modules that state a key twice, relative to the root', async () => {
+    const root = await mkdtemp(resolve(tmpdir(), 'typegen-json-'));
+
+    try {
+      await writeFile(resolve(root, 'twice.json'), '{"title": "A", "title": "B", "x": {"y": 1, "y": 2}}');
+      await writeFile(resolve(root, 'once.json'), '{"title": "A"}');
+      await writeFile(resolve(root, 'broken.json'), '{"title": "A", "title"');
+      await writeFile(resolve(root, 'script.js'), '{"title": "A", "title": "B"}');
+
+      expect(await duplicatesIn(['twice.json', 'once.json', 'broken.json', 'script.js', 'gone.json'].map((name) => resolve(root, name)), root)).toEqual([{
+        code: 'key-duplicate',
+        message: "'twice.json' states 2 keys more than once, and only the last value of each is read: 'title', 'x.y'.",
+      }]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

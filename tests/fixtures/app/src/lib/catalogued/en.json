@@ -1,0 +1,6 @@
+{
+  "title": "Old",
+  "cart": "{{count:number}} items",
+  "title": "Shop",
+  "empty": ""
+}

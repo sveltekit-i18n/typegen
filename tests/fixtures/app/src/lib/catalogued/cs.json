@@ -1,0 +1,5 @@
+{
+  "title": "Obchod",
+  "cart": "{{pocet:number}} položek",
+  "empty": "Prázdné"
+}
