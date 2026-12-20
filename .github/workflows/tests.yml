@@ -28,7 +28,7 @@ jobs:
     with:
       legs: ${{ inputs.legs || (github.event_name == 'push' && 'linux') || 'all' }}
       test: npm run test
-      typescript-6: npm run test
+      typescript-5: npm run test
       # TypeScript 7 ships no compiler API, which the build and ESLint use, so
       # its leg runs only the typing spec, which calls the `tsc` binary on the
       # declarations the build wrote on the lockfile's TypeScript. SvelteKit 3

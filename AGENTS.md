@@ -355,7 +355,7 @@ Issues for this repo live in the `lib` tracker.
   `plugin.spec.ts`), on a push to `master`, from `platforms.yml`, so a macOS
   job GitHub finds no runner for leaves the `Tests` badge alone, and on a
   release, never on a pull request. Its `TypeScript` legs install
-  TypeScript 6 and the current 7 over the lockfile's: on 6 the whole suite
+  TypeScript 5.9 and the current 7 over the lockfile's 6: on 5.9 the whole suite
   runs; 7 ships no compiler API, which tsup's declarations and ESLint use, so
   its leg builds on the lockfile's TypeScript first, for the declarations
   `typing.spec.ts` compiles, and runs that spec alone, which calls the `tsc`
