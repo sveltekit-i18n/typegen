@@ -239,12 +239,20 @@ A failed generation is reported, never thrown: the artifact is types, and a buil
 | `locale-unchecked` | another locale's loader failed, or its catalogue could not be applied (its `preprocess` threw), so that locale was not compared | warning, the schema is written |
 | `format-mismatch` | a key is a document in one locale and a string, an object or another extension's document in another; or a document's key is a string key too, in the reference | warning, the schema is written; a document whose key is a string key too is not registered |
 | `documents-skipped` | a detector of `documents` was read and the config's `preprocess` is not `'full'` | warning, the schema is written without documents |
+| `key-conflict` | more than one loader of a locale delivers different values for one key (the core keeps one, and warns of it only when both land in one load) | warning, the schema is written |
+| `key-collision` | a locale spells one key twice, as a dotted key (`"a.b"`) and as nested objects (`{ "a": { "b" } }`), seeds of `config.translations` included; read under the default `'full'` and under `'preserveArrays'`, which join keys so | warning, the schema is written |
+| `key-duplicate` | a JSON catalogue a loader imported states a key twice in one object; `JSON.parse` keeps the last value and says nothing (the message names the file, relative to the Vite root) | warning, the schema is written |
+| `message-empty` | a message is an empty string, in the reference or in another locale: it renders nothing, and no fallback locale is read for it | warning, the schema is written |
+| `param-mismatch` | with `extractParams`, a message of another locale takes a parameter the reference's lacks, lacks one it takes, or both type one and to different kinds (the schema follows the reference, so a call it accepts renders the other locale wrong) | warning, the schema is written |
+| `extractor-threw` | a message of another locale could not be read for that comparison (once per locale, with how many) | warning, that message's parameters are not compared |
 
 A loader that never settles is treated as one that threw, after thirty seconds; every locale's loaders run at once, so a generation waits that long at most, and a few seconds more for the requests such a loader left open. A message names the first ten keys it is about. The core swallows a throwing loader to keep a page rendering; this package does not, because a key set silently short of the real one makes the types lie.
 
 ## Limits
 
 - **One reference locale.** Keys present only in another locale are not in the schema; `key-extra` reports them.
+- **Plural forms are not compared.** A message whose plural selector lacks a category the locale needs (`few` in Czech) is not reported: no official parser's extractor names every branch of a plural selector, so the comparison reads parameter names and kinds alone.
+- **`key-duplicate` reads the JSON modules a loader imported**, not a catalogue a loader fetches or reads from disk itself.
 - **The comparison reads the keys the core holds**, after `preprocess`. Under the default `'full'` an array is one key per item, so an array of another length is reported; under `'preserveArrays'` or `'none'` the comparison is coarser. A locale only seeded through `config.translations` is not compared: seeds are often the same table in every locale.
 - **Documents need `preprocess: 'full'`**, the default. A detector names its leaves as `'full'` joins them; under `'preserveArrays'`, `'none'` or a custom `preprocess`, no document is registered and `documents-skipped` says so.
 - **Documents are told apart by shape.** A detector recognises a value by its structure, so a list that merely looks like a document (a menu of `{ children: [{ text }] }` items) is registered as one; `t` keeps every string inside it all the same. Two formats that are both strings, such as HTML and Markdown, cannot be told apart at all: neither is a document, and both stay keys of the schema.

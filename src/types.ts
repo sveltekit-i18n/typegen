@@ -16,6 +16,13 @@ export namespace Diagnostic {
    * `documents-skipped` are warnings too: the first reports a key that is a
    * document in one place and something else in another, the second a
    * `preprocess` no document can be read under.
+   *
+   * `key-conflict`, `key-collision`, `key-duplicate`, `message-empty` and
+   * `param-mismatch` are warnings too, about the catalogues themselves: two
+   * loaders of one locale that deliver one key, a key spelled both dotted and
+   * nested, a key a JSON catalogue states twice, a message that is an empty
+   * string, and a message whose parameters in another locale differ from the
+   * reference's.
    */
   export type Code =
     | 'config-unreadable'
@@ -32,7 +39,12 @@ export namespace Diagnostic {
     | 'key-extra'
     | 'locale-unchecked'
     | 'format-mismatch'
-    | 'documents-skipped';
+    | 'documents-skipped'
+    | 'key-conflict'
+    | 'key-collision'
+    | 'key-duplicate'
+    | 'message-empty'
+    | 'param-mismatch';
 
   export type Severity = 'error' | 'warning';
 
