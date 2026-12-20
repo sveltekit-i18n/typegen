@@ -81,6 +81,7 @@ Issues for this repo live in the `lib` tracker.
 | `src/derive.ts` | runs the loaders, reads the keys back and compares the other locales with the reference; a SEPARATE tsup entry |
 | `src/emit.ts` | pure: `ParamSpec[]` and values in, `.d.ts` text out |
 | `src/write.ts` | `writeIfChanged` |
+| `src/json.ts` | the keys a JSON module the loaders evaluated states twice (`key-duplicate`) |
 | `src/types.ts` | public types and the diagnostic codes |
 | `tests/specs/index.spec.ts` | `emit` and `derive`, in-process |
 | `tests/specs/plugin.spec.ts` | real `vite build` and dev server over the fixture app |
@@ -286,6 +287,19 @@ Issues for this repo live in the `lib` tracker.
   throw would (`extractor-threw`). A `kind` the table lacks, a prototype name
   included, reads as `unknown`. A key, a name or a namespace is written with
   its line terminators escaped.
+- **The catalogues are checked as the core reads them, and only warned of.**
+  `derive` reports two loaders of a locale that deliver different values for
+  one key (`key-conflict`, from its own copy of the core's merge), a key
+  spelled dotted and nested where the core joins keys (`key-collision`,
+  under `'full'` and `'preserveArrays'`, the seeds merged under the batch),
+  an empty message (`message-empty`) and, with an extractor, a message of
+  another locale whose parameters differ from the reference's by name or by
+  a kind both narrow (`param-mismatch`; one it cannot read is that locale's
+  `extractor-threw`). `collect` reads back the `.json` files among what the
+  loaders evaluated and reports a key one states twice (`key-duplicate`),
+  which `JSON.parse` drops without a trace. None of them changes the
+  artifact. Plural categories are not checked: no extractor names every
+  branch of a selector, and that is a change of base's `ParamSpec` contract.
 - **Documents are added, never subtracted.** `documents` names detectors
   (`Extension.Documents`, base 3.5) loaded as `extractParams` is. `derive`
   walks the RAW values of each locale, the seeds merged under the batch, and

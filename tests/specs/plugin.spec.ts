@@ -117,6 +117,17 @@ describe('a production build', () => {
 
     expect(output).not.toContain('[key-');
     expect(output).not.toContain('[locale-unchecked]');
+    expect(output).not.toContain('[param-mismatch]');
+    expect(output).not.toContain('[message-empty]');
+  });
+
+  it('reports what the catalogues hold that no type shows', async () => {
+    const output = await build({ extractParams: CURLY, config: 'src/lib/catalogued.js' });
+
+    expect(output).toContain("'src/lib/catalogued/en.json' states 1 key more than once, and only the last value of each is read: 'title'. [key-duplicate]");
+    expect(output).toContain("1 message of 'cs' takes other parameters than in 'en', which the schema types: 'shop.cart': lacks 'count', adds 'pocet'. [param-mismatch]");
+    expect(output).toContain("'en' holds 1 key whose message is empty, so it renders nothing and no fallback is read: 'shop.empty'. [message-empty]");
+    expect(await artifact()).toContain('count: number;');
   });
 
   it('leaves the app\'s own output alone', async () => {

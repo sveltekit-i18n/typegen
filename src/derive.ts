@@ -119,6 +119,9 @@ const sanitizerFor = ({ sanitizeLocales: custom }: Config, fallback: (...locales
   }
 );
 
+// How `preprocess: 'full'` joins a key to its parent's.
+const join = (prefix: string, key: string): string => (prefix ? `${prefix}.${key}` : key);
+
 const isPlain = (value: unknown): boolean => !!value && typeof value === 'object' && !Array.isArray(value);
 
 // Mirrors the merge `serialize` performs when two loaders share a namespace:
@@ -126,15 +129,22 @@ const isPlain = (value: unknown): boolean => !!value && typeof value === 'object
 // incoming value wins. Reproduced rather than imported because the core keeps
 // it internal, and a batch assembled any other way would run `preprocess` a
 // different number of times than the app runs it.
-const merge = (target: unknown, source: unknown): unknown => {
-  if (!isPlain(target) || !isPlain(source)) return source;
+// `replaced` is told of each place where the incoming value replaced another
+// one there, under the key the dot notation gives it, as the core's own merge
+// tells `serialize` of a conflict between two loaders.
+const merge = (target: unknown, source: unknown, path = '', replaced?: (path: string) => void): unknown => {
+  if (!isPlain(target) || !isPlain(source)) {
+    if (!Object.is(target, source)) replaced?.(path);
+
+    return source;
+  }
 
   // Written in place, as rebuilding per key is quadratic, into a null-prototype
   // copy spread once on the way out, so a '__proto__' key stays an own key.
   const output: Record<string, unknown> = Object.assign(Object.create(null), target);
 
   Object.keys(source as object).forEach((key) => {
-    output[key] = Object.hasOwn(output, key) ? merge(output[key], (source as any)[key]) : (source as any)[key];
+    output[key] = Object.hasOwn(output, key) ? merge(output[key], (source as any)[key], join(path, key), replaced) : (source as any)[key];
   });
 
   return { ...output };
@@ -350,9 +360,6 @@ const listKeys = (keys: readonly string[]): string => {
 
 const plural = (count: number): string => `${count} ${count === 1 ? 'key' : 'keys'}`;
 
-// How `preprocess: 'full'` joins a key to its parent's.
-const join = (prefix: string, key: string): string => (prefix ? `${prefix}.${key}` : key);
-
 // Every key the dotted keys lie under. A prefix already held holds its own,
 // so a key thousands of segments deep below another is sliced once, not once
 // per segment.
@@ -403,6 +410,101 @@ const mergeParams = (specs: readonly Parser.ParamSpec[]): Parser.ParamSpec[] => 
       ...named.every(({ optional }) => optional) && { optional: true },
     };
   });
+};
+
+// Two places join to one key only through a key that holds a dot or is
+// empty, which the join drops: looked for first, without building a key.
+const joinsAmbiguously = (raw: unknown, preserveArrays: boolean): boolean => {
+  const stack: unknown[] = [raw];
+
+  while (stack.length) {
+    const value = stack.pop();
+
+    if (!isObject(value) || (preserveArrays && Array.isArray(value))) continue;
+
+    for (const key of Object.keys(value)) {
+      if (key === '' || key.includes('.')) return true;
+
+      stack.push(value[key]);
+    }
+  }
+
+  return false;
+};
+
+/**
+ * The keys `preprocess` files two places of one table under: `'full'` and
+ * `'preserveArrays'` join each key to its parent's, so `"a.b"` beside
+ * `{ "a": { "b" } }` is one key, and one of the two values is lost. Walked
+ * without recursion, since a catalogue is consumer data.
+ */
+const joinedTwice = (raw: unknown, preserveArrays: boolean): string[] => {
+  if (!joinsAmbiguously(raw, preserveArrays)) return [];
+
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  const stack: [unknown, string][] = [[raw, '']];
+
+  while (stack.length) {
+    const [value, key] = stack.pop()!;
+
+    if (isObject(value) && !(preserveArrays && Array.isArray(value))) {
+      Object.keys(value).forEach((child) => stack.push([value[child], join(key, child)]));
+
+      continue;
+    }
+
+    if (seen.has(key)) twice.add(key);
+    else seen.add(key);
+  }
+
+  return [...twice].sort();
+};
+
+// What a parameter narrows to, its kinds joined: `''` for none, as a kind the
+// table lacks reads as `'unknown'`, which narrows nothing.
+const NARROWING = new Set<string>(['string', 'number', 'boolean', 'date', 'function']);
+
+const narrowed = ({ kind }: Parser.ParamSpec): string => (
+  typeof kind === 'string'
+    ? (NARROWING.has(kind) ? kind : '')
+    : [...new Set(kind?.filter((one) => NARROWING.has(one)))].sort().join(' | ')
+);
+
+// Each name a message takes, and what it narrows to, a name stated twice read
+// as the schema reads it.
+const narrowingOf = (specs: readonly Parser.ParamSpec[]): Map<string, string> => (
+  new Map((specs.length > 1 ? mergeParams(specs) : specs).map((spec) => [spec.name, narrowed(spec)]))
+);
+
+const quoted = (names: readonly string[]): string => names.map((name) => `'${name}'`).join(', ');
+
+/**
+ * How the parameters a locale's message takes differ from the reference's:
+ * a name one of them lacks, or a kind both narrow and to different ones.
+ * `undefined` when they agree.
+ */
+const paramsDiffer = (ours: readonly Parser.ParamSpec[], theirs: readonly Parser.ParamSpec[], reference: string, locale: string): string | undefined => {
+  const own = narrowingOf(ours);
+  const other = narrowingOf(theirs);
+  const lacks: string[] = [];
+  const retyped: string[] = [];
+
+  own.forEach((was, name) => {
+    const is = other.get(name);
+
+    if (is === undefined) lacks.push(name);
+    else if (was && is && was !== is) retyped.push(`'${name}' is ${was} in '${reference}' and ${is} in '${locale}'`);
+  });
+
+  const adds = other.size > own.size - lacks.length ? [...other.keys()].filter((name) => !own.has(name)) : [];
+  const parts = [
+    ...lacks.length ? [`lacks ${quoted(lacks)}`] : [],
+    ...adds.length ? [`adds ${quoted(adds)}`] : [],
+    ...retyped,
+  ];
+
+  return parts.length ? parts.join(', ') : undefined;
 };
 
 /**
@@ -551,18 +653,29 @@ export const derive = async ({
   // can take. A batch is written in place, as rebuilding it per loader is
   // quadratic, into a null-prototype object spread once on the way out, so a
   // namespace named '__proto__' stays an own key.
-  const batchOf = (locale: string): Record<string, unknown> => ({
-    ...loaded.reduce<Record<string, unknown>>((acc, { descriptor, data }) => {
-      if (!data || descriptor.locale !== locale) return acc;
+  // Two loaders of a namespace that deliver one place: the last one's value
+  // is kept, as in the core, which tells of it only where both land in one
+  // load.
+  const overlaps = new Map<string, string[]>();
 
-      // Keyed as the core keys it, which spells an absent 3.0 `key` 'undefined'.
-      const name = descriptor.namespace as string;
+  const batchOf = (locale: string): Record<string, unknown> => {
+    const replaced: string[] = [];
 
-      acc[name] = Object.hasOwn(acc, name) ? merge(acc[name], data) : data;
+    overlaps.set(locale, replaced);
 
-      return acc;
-    }, Object.create(null)),
-  });
+    return {
+      ...loaded.reduce<Record<string, unknown>>((acc, { descriptor, data }) => {
+        if (!data || descriptor.locale !== locale) return acc;
+
+        // Keyed as the core keys it, which spells an absent 3.0 `key` 'undefined'.
+        const name = descriptor.namespace as string;
+
+        acc[name] = Object.hasOwn(acc, name) ? merge(acc[name], data, String(name), (path) => replaced.push(path)) : data;
+
+        return acc;
+      }, Object.create(null)),
+    };
+  };
 
   const batches = new Map<string, Record<string, unknown>>();
 
@@ -735,6 +848,34 @@ export const derive = async ({
     message: `'${key}' is ${documentOf(found)} and ${held({ has: (one) => Object.hasOwn(table, one) }, new Set(), table, key)} in '${reference}': the string key is typed, and the document is not registered.`,
   }));
 
+  const overlapping = [...overlaps].flatMap(([locale, paths]): Diagnostic.T[] => {
+    const keys = [...new Set(paths)].sort();
+
+    return keys.length ? [{
+      code: 'key-conflict',
+      message: `More than one loader of '${locale}' delivers ${plural(keys.length)}, and only one value of each is kept: ${listKeys(keys)}.`,
+    }] : [];
+  });
+
+  const joins = config.preprocess === undefined || config.preprocess === 'full' || config.preprocess === 'preserveArrays';
+  const collisions = joins ? [...batches].flatMap(([locale, batch]): Diagnostic.T[] => {
+    const keys = joinedTwice(seeds?.[locale] ? merge(seeds[locale], batch) : batch, config.preprocess === 'preserveArrays');
+
+    return keys.length ? [{
+      code: 'key-collision',
+      message: `'${locale}' spells ${plural(keys.length)} twice, as a dotted key and as nested objects, and only one value of each is kept: ${listKeys(keys)}.`,
+    }] : [];
+  }) : [];
+
+  const emptyIn = (values: Record<string, unknown>, keys: Iterable<string>, locale: string): Diagnostic.T[] => {
+    const empty = [...keys].filter((key) => values[key] === '').sort();
+
+    return empty.length ? [{
+      code: 'message-empty',
+      message: `'${locale}' holds ${plural(empty.length)} whose message is empty, so ${empty.length === 1 ? 'it renders' : 'they render'} nothing and no fallback is read: ${listKeys(empty)}.`,
+    }] : [];
+  };
+
   // Under a namespace skipped in the reference the schema takes any key, so a
   // document's payload there would never be checked.
   const registered = new Map([...detected].filter(([key]) => !Object.hasOwn(table, key) && !referenceSkipped.some((skip) => under(skip)(key))));
@@ -873,6 +1014,35 @@ export const derive = async ({
 
       return false;
     };
+    // A message is read as the reference's is, only where the reference's
+    // payload was read: a name one side lacks is a call one locale rejects.
+    const differing: string[] = [];
+    const unreadable: string[] = [];
+    let unreadableCause: { cause: unknown } | undefined;
+
+    if (extract) {
+      entries.forEach(({ key, params }) => {
+        if (params === null || !own.has(key)) return;
+
+        try {
+          const theirParams: unknown[] = [...extract(values[key] as any, { key, locale })];
+
+          if (!theirParams.every(isParamSpec)) {
+            unreadable.push(key);
+
+            return;
+          }
+
+          const differs = paramsDiffer(params, theirParams, reference, locale);
+
+          if (differs) differing.push(`'${key}': ${differs}`);
+        } catch (cause) {
+          unreadable.push(key);
+          unreadableCause ??= { cause };
+        }
+      });
+    }
+
     const covered = missing.filter((key) => (documentsMissing.has(key) ? documentRendered(key) : tables.some((fallbackTable) => Object.hasOwn(fallbackTable, key)))).length;
     const rendered = covered === 0 ? '' : ` ${covered === missing.length ? 'They' : `${covered} of them`} render from ${fallbacks.map((fallback) => `'${fallback}'`).join(' or ')}.`;
 
@@ -886,6 +1056,16 @@ export const derive = async ({
       ...(extra.length ? [{
         code: 'key-extra' as const,
         message: `'${locale}' has ${plural(extra.length)} '${reference}' lacks, so no type names them: ${listKeys(extra)}.`,
+      }] : []),
+      ...emptyIn(values, all, locale),
+      ...(differing.length ? [{
+        code: 'param-mismatch' as const,
+        message: `${differing.length === 1 ? '1 message' : `${differing.length} messages`} of '${locale}' take${differing.length === 1 ? 's' : ''} other parameters than in '${reference}', which the schema types: ${differing.sort().slice(0, LISTED).join('; ')}${differing.length > LISTED ? `; and ${differing.length - LISTED} more` : ''}.`,
+      }] : []),
+      ...(unreadable.length ? [{
+        code: 'extractor-threw' as const,
+        message: `The extractor threw on, or returned no parameter list for, ${plural(unreadable.length)} in '${locale}', so their parameters were not compared: ${listKeys(unreadable)}.`,
+        ...unreadableCause,
       }] : []),
     ];
   };
@@ -909,6 +1089,9 @@ export const derive = async ({
       ...thrown,
       ...detectorThrew,
       ...conflicts,
+      ...overlapping,
+      ...collisions,
+      ...emptyIn(table, Object.keys(table), reference),
       ...(entries.length || referenceSkipped.length ? [] : [{
         code: 'no-keys' as const,
         message: `No translations were found for '${reference}'. The config names ${Object.keys(probe.translations).map((locale) => `'${locale}'`).join(', ') || 'no locale at all'}.`,
