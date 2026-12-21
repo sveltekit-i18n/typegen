@@ -75,7 +75,9 @@ Issues for this repo live in the `lib` tracker.
 | Path | Role |
 |------|------|
 | `src/index.ts` | entry — the plugin and the public types |
-| `src/plugin.ts` | the Vite plugin: when to generate, what to report, the dev watch set |
+| `src/plugin.ts` | the Vite plugin: when to generate, the dev watch set |
+| `src/generate.ts` | one generation, shared by the plugin and the command line: collect, report, emit, and the errors that keep the previous artifact |
+| `src/cli.ts` | the `bin`, `sveltekit-i18n-typegen generate\|check`; a SEPARATE tsup entry |
 | `src/collect.ts` | the driver — resolves the app's config again and runs the collector in its server environment |
 | `src/collector.ts` | the source of the virtual module the collection runs as |
 | `src/derive.ts` | runs the loaders, reads the keys back and compares the other locales with the reference; a SEPARATE tsup entry |
@@ -84,7 +86,7 @@ Issues for this repo live in the `lib` tracker.
 | `src/json.ts` | the keys a JSON module the loaders evaluated states twice (`key-duplicate`) |
 | `src/types.ts` | public types and the diagnostic codes |
 | `tests/specs/index.spec.ts` | `emit` and `derive`, in-process |
-| `tests/specs/plugin.spec.ts` | real `vite build` and dev server over the fixture app |
+| `tests/specs/plugin.spec.ts` | real `vite build`, dev server and command line over the fixture app |
 | `tests/specs/typing.spec.ts` | compiles the emitted artifact against the published types |
 | `tests/specs/bench.spec.ts` | how the benchmark reads a row against the base (`bench/compare.ts`) |
 | `tests/fixtures/run.js` | runs the SHIPPED plugin over a fixture, per case, in its own process |
@@ -180,6 +182,17 @@ Issues for this repo live in the `lib` tracker.
   directory created later goes blind. The README's `vite dev` limit states
   the gaps as one rule, with the remedy (save the config, else restart);
   another watcher edge case belongs under that rule, not in more code.
+- **The command line serves the app as `vite dev` does, and generates
+  itself.** `cli.ts` starts the app's dev server in middleware mode, with no
+  watcher and no WebSocket, so SvelteKit 3 writes its server options and env
+  modules as under `vite dev`; a bare `resolveConfig` has no one to write
+  them, and a config importing `$app/paths` or `$env` fails. A flag on
+  `globalThis` (`COMMAND`) keeps the plugin's `configureServer` inert there,
+  and the command reads each instance's settings off its `api` and runs
+  `produce`, the generation the plugin runs. `check` writes nothing. Exit
+  codes: `0` done, `1` an error, a stale artifact or, under `--strict`, a
+  warning, `2` a usage error or no plugin. It adds no dependency: its
+  arguments are read with `node:util`'s `parseArgs`.
 - **A pre-bundled package is read back to its installed file.** The core is
   resolved from the package the config reached it through, and a bundle in the
   cache resolves from the app root instead; the optimizer's metadata maps it
@@ -336,7 +349,8 @@ Issues for this repo live in the `lib` tracker.
 ## Tests
 
 - Three specs, three jobs: `index.spec.ts` drives the pure halves in process,
-  `plugin.spec.ts` drives real builds and a real dev server, `typing.spec.ts`
+  `plugin.spec.ts` drives real builds, a real dev server and the shipped
+  command line, `typing.spec.ts`
   compiles what `emit` wrote, block included, against a 3.0 core through the
   cast (`sveltekit-i18n-3.0`, an aliased `sveltekit-i18n@3.0.0` with its own
   base, which ignores the registration, so only the cast types those cases)

@@ -87,7 +87,7 @@ The registration covers the whole program, so only the app registers. A library 
 src/i18n-schema.d.ts
 ```
 
-It is reproducible from your translation files, so committing it only buys merge conflicts. A fresh clone has no schema until the first `vite dev` or `vite build`; until then `t()` takes plain strings, exactly as an app with no schema does. The cast a 3.0 core needs names the type itself, so there a type check fails until the file exists: run a build before `svelte-check` in CI. An editor already open when the file first appears may keep showing plain strings (`TranslationSchema` as `any`) until you restart its Svelte and TypeScript language servers.
+It is reproducible from your translation files, so committing it only buys merge conflicts. A fresh clone has no schema until the first `vite dev` or `vite build`; until then `t()` takes plain strings, exactly as an app with no schema does. The cast a 3.0 core needs names the type itself, so there a type check fails until the file exists: run `sveltekit-i18n-typegen generate` (see [Command line](#command-line)) or a build before `svelte-check` in CI. An editor already open when the file first appears may keep showing plain strings (`TranslationSchema` as `any`) until you restart its Svelte and TypeScript language servers.
 
 ## Options
 
@@ -215,6 +215,35 @@ With [`documents`](#documents) and a document found, the file also carries `inte
 `tree` is the same keys nested by segment, for [`@sveltekit-i18n/extension-typed-access`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access#cost), which would otherwise group them itself on every compile — seconds of `tsc` on a catalogue of ten thousand keys in one namespace. The core reads none of it. `keys` and `patterns` are the literal keys and the patterns of a namespace that was not read, the key set the levels were built from; the extension reads the levels only while that is exactly the schema's, so a key you declare yourself next to the generated ones is never lost, only grouped the slow way. The levels live in a namespace named after that key set, so those of another generated file never mix in. An app without the extension pays for parsing the levels: on ten thousand keys, about 0.1 to 0.3 s and 20 to 80 MB more per `tsc` run, growing with the number of distinct key prefixes.
 
 The same file also carries the placeholder — an empty `interface TranslationSchema {}`, registered the same way — written before anything that can fail. An empty interface is not a schema as far as the core is concerned, so keys degrade to plain `string` and the project compiles; it also merges cleanly when the real artifact arrives, and with any key you declare yourself in a `.d.ts` of your own.
+
+## Command line
+
+The package ships a `sveltekit-i18n-typegen` command, which runs the same generation outside `vite dev` and `vite build`, for every plugin of this package the app's Vite config holds:
+
+```sh
+npx sveltekit-i18n-typegen generate   # writes the artifact
+npx sveltekit-i18n-typegen check      # fails when the written artifact is missing or stale
+```
+
+| Option | Meaning |
+|--------|---------|
+| `-c`, `--config <file>` | the Vite config file; defaults to the one Vite finds in the working directory |
+| `-m`, `--mode <mode>` | the mode the config is resolved in; defaults to `development` |
+| `--strict` | fails on a warning of [Diagnostics](#diagnostics) as on an error |
+| `-h`, `--help` | prints the usage |
+
+`generate` writes the placeholder first, as the plugin does, and then the artifact, unless an error keeps the previous one. `check` writes nothing: it generates in memory and compares the result with the file. Every diagnostic is printed to standard error, prefixed by its severity. The exit code is `0` when the work is done, `1` on an error, a missing or stale artifact, or, under `--strict`, a warning, and `2` on a usage error or a config that holds no plugin of this package.
+
+The command starts the app's dev server in middleware mode — nothing listens and nothing is watched — so the config is evaluated as under `vite dev`: in development mode, with SvelteKit's `dev` `true` and its dynamic environment read as `vite dev` reads it. A config that branches on either can type differently from a production build's generation. A plugin whose `enabled` is `false` is skipped.
+
+In CI, generate before the type check, so a fresh clone is typed and a catalogue that drifted fails the job:
+
+```yaml
+- run: npx sveltekit-i18n-typegen generate --strict
+- run: npx svelte-check
+```
+
+A repository that commits the artifact runs `npx sveltekit-i18n-typegen check` instead, which fails while the committed file lags behind the catalogues.
 
 ## Diagnostics
 

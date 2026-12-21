@@ -3,28 +3,15 @@ import { isAbsolute, resolve as resolvePath, sep } from 'node:path';
 
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
 
-import { collect } from './collect.js';
-import type { Collected } from './collect.js';
-import { emit, placeholder } from './emit.js';
-import type { Collection, Diagnostic, Options } from './types.js';
+import { placeholder } from './emit.js';
+import { explain, produce } from './generate.js';
+import type { Reached, Report } from './generate.js';
+import type { Options } from './types.js';
 import { writeIfChanged } from './write.js';
 
-const NAME = 'sveltekit-i18n-typegen';
+export const NAME = 'sveltekit-i18n-typegen';
 
 const DEFAULT_OUT_FILE = 'src/i18n-schema.d.ts';
-
-// The codes that mean the key set cannot be trusted. Only the two extractor
-// codes degrade — a payload stays unchecked, which is the keys-only mode this
-// package ships anyway. An empty key set is not a degradation: it reads as an
-// app with no translations, and writing it would erase a working schema.
-const ERRORS = new Set<Diagnostic.Code>([
-  'config-unreadable',
-  'config-export-missing',
-  'core-too-old',
-  'reference-locale-missing',
-  'loader-threw',
-  'no-keys',
-]);
 
 const absolute = (root: string, path: string): string => (isAbsolute(path) ? path : resolvePath(root, path));
 
@@ -33,19 +20,6 @@ const absolute = (root: string, path: string): string => (isAbsolute(path) ? pat
 const posix = (path: string): string => path.split(sep).join('/');
 
 const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false);
-
-// A throw carries whatever was thrown, which need not be an `Error` and need
-// not stringify to anything useful. A skipped loader is expected to throw, for
-// the route params it was not handed, so its stack is left out.
-const explain = (cause: unknown, traced: boolean): string => {
-  if (cause instanceof Error) return (traced ? cause.stack : undefined) ?? `${cause.name}: ${cause.message}`;
-
-  try {
-    return JSON.stringify(cause) ?? Object.prototype.toString.call(cause);
-  } catch {
-    return Object.prototype.toString.call(cause);
-  }
-};
 
 // One build resolves its config once and starts an environment per target, so
 // `buildStart` arrives more than once for the same work. Keyed by the config
@@ -62,12 +36,16 @@ const REGISTRY = Symbol.for('sveltekit-i18n-typegen:building');
 
 const building = ((globalThis as Record<symbol, unknown>)[REGISTRY] ??= new Set<string>()) as Set<string>;
 
+// Set by the command line, which serves the app only for the files its
+// framework writes for a dev server, and generates itself.
+export const COMMAND = Symbol.for('sveltekit-i18n-typegen:command');
+
 // Called from this plugin's own `buildStart` for the client, so the start is
 // Vite's and under way; once this call has returned it can be joined. Vite loads its
 // optimizers the moment it is over, and reports a start that failed itself; a
 // bundled dev server starts the client through its bundler and has loaded them
 // already.
-const started = async (server: ViteDevServer): Promise<boolean> => {
+export const started = async (server: ViteDevServer): Promise<boolean> => {
   await Promise.resolve();
 
   if (!server.config.experimental.bundledDev) {
@@ -83,19 +61,8 @@ const started = async (server: ViteDevServer): Promise<boolean> => {
   return true;
 };
 
-type Generated = { dependencies: string[]; failed: boolean };
-
-type Report = (severity: Diagnostic.Severity, message: string, cause?: unknown, traced?: boolean) => void;
-
-const report = (collection: Collection, log: Report): boolean => {
-  const failed = collection.diagnostics.some(({ code }) => ERRORS.has(code));
-
-  collection.diagnostics.forEach(({ code, message, cause }) => {
-    log(ERRORS.has(code) ? 'error' : 'warning', `${message} [${code}]`, cause, code !== 'loader-skipped');
-  });
-
-  return !failed;
-};
+/** The options a plugin instance runs on, its defaults applied. */
+export type Settings = Options.T & { configExport: string; outFile: string; enabled: boolean };
 
 /**
  * Generates the `TranslationSchema` type from the app's own translation files.
@@ -105,8 +72,8 @@ const report = (collection: Collection, log: Report): boolean => {
  * lands. So the config is EVALUATED, inside the app's own Vite pipeline, and
  * the keys are read back off the core the app itself would build.
  */
-export const typegen = (options: Options.T): Plugin => {
-  const settings = {
+export const typegen = (options: Options.T): Plugin<{ options: Settings }> => {
+  const settings: Settings = {
     configExport: 'config',
     outFile: DEFAULT_OUT_FILE,
     enabled: true,
@@ -144,50 +111,23 @@ export const typegen = (options: Options.T): Plugin => {
   // generation reached and whether it failed, unless it never got as far as
   // the app, and hears it before the artifact is written: whoever watches
   // those files has them watched by the time the artifact tells a change.
-  const generate = async (log: Report, live = (): boolean => true, reached?: (generated: Generated) => void): Promise<void> => {
+  const generate = async (log: Report, live = (): boolean => true, reached?: (generated: Reached) => void): Promise<void> => {
     // Written before anything else. An empty interface degrades to plain
     // `string` keys, so a project compiles both before the first generation
     // and after a failed one; without it a cold clone cannot even typecheck.
     if (!await exists(outFile) && !(live() && await write(placeholder(), log))) return;
 
-    let collected: Collected;
+    const produced = await produce(settings, resolved, log, live);
 
-    try {
-      collected = await collect({ options: settings, resolved });
-    } catch (cause) {
-      if (live()) log('error', `Could not read '${settings.config}'. [config-unreadable]`, cause);
-
-      return;
-    }
-
-    if (!live()) return;
-
-    // A generation that failed answers to everything it loaded: a catalogue
-    // a loader could not transform is not among what it evaluated.
-    if ('cause' in collected) {
-      log('error', `Could not read '${settings.config}'. [config-unreadable]`, collected.cause);
-      reached?.({ dependencies: collected.reached, failed: true });
-
-      return;
-    }
-
-    // A key set short of the real one is worse than none: the types would
-    // claim a key exists, or hide one that does, and the runtime would
-    // disagree. On an error the previous artifact stands.
-    if (!report(collected.collection, log)) {
-      reached?.({ dependencies: collected.reached, failed: true });
-
-      return;
-    }
-
-    const { entries, referenceLocale, skipped, documents } = collected.collection;
-
-    reached?.({ dependencies: collected.dependencies, failed: false });
-    await write(emit(entries, referenceLocale, skipped, documents).contents, log);
+    if (produced.reached) reached?.(produced.reached);
+    if (produced.contents !== undefined) await write(produced.contents, log);
   };
 
   return {
     name: NAME,
+
+    // What the command line reads off the app's config.
+    api: { options: settings },
 
     configResolved(config) {
       resolved = config;
@@ -235,7 +175,7 @@ export const typegen = (options: Options.T): Plugin => {
     closeWatcher: release,
 
     configureServer(server) {
-      if (!settings.enabled) return;
+      if (!settings.enabled || (globalThis as Record<symbol, unknown>)[COMMAND]) return;
 
       const log: Report = (severity, message, cause, traced = true) => {
         const level = severity === 'error' ? 'error' : 'warn';
@@ -278,7 +218,7 @@ export const typegen = (options: Options.T): Plugin => {
 
       // Only a generation that did not fail narrows the set: one that failed
       // may never have reached the file whose next change fixes it.
-      const remember = ({ dependencies, failed }: Generated): void => {
+      const remember = ({ dependencies, failed }: Reached): void => {
         if (!serving()) return;
 
         if (!failed) watched.clear();

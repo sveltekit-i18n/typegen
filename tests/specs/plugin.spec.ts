@@ -630,6 +630,94 @@ describe('a build that cannot derive the keys', () => {
   });
 });
 
+const CLI = resolve(HERE, '../../dist/cli.js');
+
+/**
+ * The shipped command line over the fixture app, entered as its own scripts
+ * enter it, with the plugin's options in its config file.
+ */
+const command = (args: string[], options: Record<string, unknown> = {}, env: Record<string, string> = {}): Promise<{ code: number | null; output: string }> => {
+  const { NODE_ENV: _, ...inherited } = process.env;
+  const child = spawn(process.execPath, [CLI, ...args], { cwd: APP, stdio: ['ignore', 'pipe', 'pipe'], env: { ...inherited, TYPEGEN_OPTIONS: JSON.stringify({ ...CONFIG, ...options }), ...env } });
+  let output = '';
+
+  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+
+  return new Promise((done) => { child.on('close', (code) => done({ code, output })); });
+};
+
+const TYPEGEN_CONFIG = ['--config', 'vite.typegen.config.js'];
+
+describe('the command line', () => {
+  it('generates the artifact without a build', async () => {
+    const { code, output } = await command(['generate', ...TYPEGEN_CONFIG], { extractParams: CURLY });
+
+    expect(output).toContain("'src/i18n-schema.d.ts' is written.");
+    expect(code).toBe(0);
+
+    const contents = await artifact();
+
+    expect(contents).toContain("'home.title': never;");
+    expect(contents).toContain('count: number;');
+  });
+
+  it('reads a config that imports the modules SvelteKit generates, with nothing a dev server left', async () => {
+    await rm(GENERATED_DEV, { recursive: true, force: true });
+
+    const { code, output } = await command(['generate', ...TYPEGEN_CONFIG], { config: 'src/lib/generated.js' });
+
+    expect(output).not.toContain('[config-unreadable]');
+    expect(code).toBe(0);
+    expect(await artifact()).toContain("'generated.asset': any;");
+  });
+
+  it('checks a written artifact against the catalogues', async () => {
+    expect(await command(['check', ...TYPEGEN_CONFIG])).toMatchObject({ code: 1, output: expect.stringContaining("'src/i18n-schema.d.ts' is missing") });
+
+    await command(['generate', ...TYPEGEN_CONFIG]);
+    const written = await artifact();
+
+    expect(await command(['check', ...TYPEGEN_CONFIG])).toMatchObject({ code: 0, output: expect.stringContaining("'src/i18n-schema.d.ts' is up to date.") });
+
+    await writeFile(ARTIFACT, written.replace("'home.title'", "'home.renamed'"));
+
+    expect(await command(['check', ...TYPEGEN_CONFIG])).toMatchObject({ code: 1, output: expect.stringContaining("'src/i18n-schema.d.ts' is stale") });
+    // A check writes nothing.
+    expect(await artifact()).toContain("'home.renamed'");
+  });
+
+  it('fails on a warning only under --strict, and writes the artifact either way', async () => {
+    const options = { extractParams: CURLY, config: 'src/lib/catalogued.js' };
+    const lenient = await command(['generate', ...TYPEGEN_CONFIG], options);
+
+    expect(lenient.output).toContain('warning: 1 message of \'cs\' takes other parameters');
+    expect(lenient.code).toBe(0);
+
+    await rm(ARTIFACT);
+
+    const strict = await command(['generate', '--strict', ...TYPEGEN_CONFIG], options);
+
+    expect(strict.output).toContain('[param-mismatch]');
+    expect(strict.code).toBe(1);
+    expect(await artifact()).toContain('count: number;');
+  });
+
+  it('fails on an error, and leaves the placeholder', async () => {
+    const { code, output } = await command(['generate', ...TYPEGEN_CONFIG], { config: 'src/lib/nowhere.js' });
+
+    expect(output).toContain('error: Could not read');
+    expect(code).toBe(1);
+    expect(await artifact()).toContain('interface TranslationSchema {}');
+  });
+
+  it('refuses a config without the plugin, and a command it does not know', async () => {
+    expect(await command(['generate', '--config', 'vite.config.js'])).toMatchObject({ code: 2, output: expect.stringContaining("'vite.config.js' holds no typegen plugin.") });
+    expect(await command(['build'])).toMatchObject({ code: 2, output: expect.stringContaining("Unknown command 'build'.") });
+    expect(await missing()).toBe(true);
+  });
+});
+
 describe('a dev server', () => {
   it.skipIf(KIT_MAJOR < 3)('reads the generated files under the `outDir` SvelteKit is passed inline', async () => {
     const outDir = resolve(APP, '.svelte-kit/elsewhere');
