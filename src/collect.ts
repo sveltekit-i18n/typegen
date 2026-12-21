@@ -14,6 +14,24 @@ const VIRTUAL = '\0virtual:sveltekit-i18n-typegen';
 
 const CLOSE_TIMEOUT = 5_000;
 
+/**
+ * Waits for a server or an environment to close, up to a deadline: closing
+ * waits for every request still open, and a loader past its own deadline can
+ * hold one forever.
+ */
+export const closed = async (closing: Promise<unknown>): Promise<void> => {
+  let timer: NodeJS.Timeout | undefined;
+
+  // The timer holds the process open: nothing else may, and it would end
+  // without a result.
+  await Promise.race([
+    closing.catch(() => {}),
+    new Promise<void>((late) => { timer = setTimeout(late, CLOSE_TIMEOUT); }),
+  ]);
+
+  clearTimeout(timer);
+};
+
 const CORE = 'virtual:sveltekit-i18n-typegen/core';
 const CORE_ID = `\0${CORE}`;
 
@@ -313,13 +331,9 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
     } catch (cause) {
       return { cause, reached: reached() };
     } finally {
-      // Closing waits for every request still open, and a loader past its
-      // deadline can hold one forever. A failed start leaves the environment
-      // unable to close, and its own error is the one to report.
-      await Promise.race([
-        environment.close().catch(() => {}),
-        new Promise((closed) => { setTimeout(closed, CLOSE_TIMEOUT).unref(); }),
-      ]);
+      // A failed start leaves the environment unable to close, and its own
+      // error is the one to report.
+      await closed(environment.close());
       // Vite's native resolver keeps a closed environment alive, and with it
       // the code it transformed, which every generation of a dev server would
       // otherwise add to.
