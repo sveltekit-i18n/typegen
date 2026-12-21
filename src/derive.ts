@@ -1,6 +1,7 @@
 import type { Extension, Parser } from '@sveltekit-i18n/base';
 
-import type { Collection, Diagnostic, Entry, Skipped } from './types.js';
+import { FATAL, ignoring, levelOf } from './diagnostics.js';
+import type { Collection, Diagnostic, Entry, Options, Skipped } from './types.js';
 
 type LoaderProps = { locale: string; namespace: unknown; route: string; params: Record<string, string> };
 
@@ -33,6 +34,53 @@ const isParamSpec = (spec: unknown): spec is Parser.ParamSpec => (
   && (spec.when === undefined || (Array.isArray(spec.when) && spec.when.every((one) => (
     isObject(one) && typeof one.param === 'string' && typeof one.branch === 'string'
   ))))
+);
+
+/**
+ * One selector over a parameter, as base's `Parser.Selector` spells it. Typed
+ * here, since the cores this package runs beside from 3.0 on do not all name
+ * it, and read at the boundary as the parameters are.
+ */
+type Selector = { param: string; kind: string; branches: readonly string[]; fallback?: string };
+
+/** The parser's selector extractor, base's `Parser.ExtractSelectors`. */
+export type ExtractSelectors = ((message: any, context?: { key: string; locale: string }) => unknown) & { kinds?: unknown };
+
+const isSelector = (selector: unknown): selector is Selector => (
+  isObject(selector)
+  && typeof selector.param === 'string'
+  && typeof selector.kind === 'string'
+  && Array.isArray(selector.branches) && selector.branches.every((branch) => typeof branch === 'string')
+  && (selector.fallback === undefined || typeof selector.fallback === 'string')
+);
+
+// The selector kinds whose branches a locale's plural rules decide, and the
+// rules of each. A `select` has no set of branches to be complete against.
+const PLURAL_TYPES: Record<string, Intl.PluralRuleType | undefined> = Object.assign(Object.create(null), { plural: 'cardinal', ordinal: 'ordinal' });
+
+const CATEGORIES = ['zero', 'one', 'two', 'few', 'many', 'other'];
+
+// The plural categories a locale has, in CLDR's order; none for a locale
+// `Intl` has no rules of its own for, which it would answer with another's.
+const categoriesOf = (locale: string, type: Intl.PluralRuleType): readonly string[] | undefined => {
+  try {
+    if (!Intl.PluralRules.supportedLocalesOf(locale).length) return undefined;
+
+    const categories: readonly string[] = new Intl.PluralRules(locale, { type }).resolvedOptions().pluralCategories;
+
+    return CATEGORIES.filter((category) => categories.includes(category));
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The categories no branch of a selector covers: a category is covered by a
+ * branch of its name, and `other` also by a catch-all that is no category of
+ * the locale. An exact-number branch covers none.
+ */
+const uncovered = ({ branches, fallback }: Selector, categories: readonly string[]): string[] => (
+  categories.filter((category) => !branches.includes(category) && !(category === 'other' && fallback !== undefined && !categories.includes(fallback)))
 );
 
 /** A document detector, and the module it was read from, for a diagnostic to name. */
@@ -84,6 +132,12 @@ export type DeriveInput = {
   extract: Parser.ExtractParams | null;
   /** Why there is no extractor although one was asked for. */
   extractorFailure?: { message: string; cause?: unknown } | null;
+  /** The parser's selector extractor, where one was asked for and read. */
+  extractSelectors?: ExtractSelectors | null;
+  /** Why there is no selector extractor although one was asked for. */
+  selectorsFailure?: { message: string; cause?: unknown } | null;
+  /** The level of each check, and the keys none reports. */
+  diagnostics?: Options.Diagnostics;
   /** The document detectors that were read, in the order they were asked for. */
   documents?: readonly Detector[];
   /** Why a detector asked for could not be read. */
@@ -407,6 +461,24 @@ const prefixesOf = (keys: Iterable<string>): Set<string> => {
 
 type Found = { detector: Detector; value: unknown; leaves: readonly string[] };
 
+/**
+ * Every key a document files a value under, its text and what it holds beside
+ * it. Walked without recursion, since a catalogue is consumer data.
+ */
+const keysOfDocuments = (found: ReadonlyMap<string, Found>): string[] => {
+  const keys: string[] = [];
+  const stack: [unknown, string][] = [...found].map(([key, { value }]) => [value, key]);
+
+  while (stack.length) {
+    const [value, key] = stack.pop()!;
+
+    if (isObject(value)) Object.keys(value).forEach((child) => stack.push([value[child], join(key, child)]));
+    else keys.push(key);
+  }
+
+  return keys;
+};
+
 const kinds = ({ kind }: Parser.ParamSpec): readonly Parser.ParamKind[] => (kind === undefined ? ['unknown'] : [kind].flat());
 
 /**
@@ -491,11 +563,13 @@ const joinedTwice = (raw: unknown, preserveArrays: boolean): string[] => {
 // table lacks reads as `'unknown'`, which narrows nothing.
 const NARROWING = new Set<string>(['string', 'number', 'boolean', 'date', 'function']);
 
-const narrowed = ({ kind }: Parser.ParamSpec): string => (
-  typeof kind === 'string'
-    ? (NARROWING.has(kind) ? kind : '')
-    : [...new Set(kind?.filter((one) => NARROWING.has(one)))].sort().join(' | ')
-);
+// The kinds a parameter is narrowed to, none once one of them takes anything,
+// as the schema's union of them does.
+const narrowed = ({ kind }: Parser.ParamSpec): string => {
+  const kinds = typeof kind === 'string' ? [kind] : kind ?? [];
+
+  return kinds.every((one) => NARROWING.has(one)) ? [...new Set(kinds)].sort().join(' | ') : '';
+};
 
 // Each name a message takes, and what it narrows to, a name stated twice read
 // as the schema reads it.
@@ -503,12 +577,16 @@ const narrowingOf = (specs: readonly Parser.ParamSpec[]): Map<string, string> =>
   new Map((specs.length > 1 ? mergeParams(specs) : specs).map((spec) => [spec.name, narrowed(spec)]))
 );
 
+// Whether every kind `was` joins is one of those `is` joins.
+const covers = (is: string, was: string): boolean => is === was || was.split(' | ').every((kind) => is.split(' | ').includes(kind));
+
 const quoted = (names: readonly string[]): string => names.map((name) => `'${name}'`).join(', ');
 
 /**
  * How the parameters a locale's message takes differ from the reference's:
- * a name one of them lacks, or a kind both narrow and to different ones.
- * `undefined` when they agree.
+ * a name one of them lacks, or one both narrow whose kinds here leave out one
+ * the reference's takes, which a call the schema accepts may pass. `undefined`
+ * when neither holds.
  */
 const paramsDiffer = (own: ReadonlyMap<string, string>, theirs: readonly Parser.ParamSpec[], reference: string, locale: string): string | undefined => {
   if (!own.size && !theirs.length) return undefined;
@@ -521,7 +599,7 @@ const paramsDiffer = (own: ReadonlyMap<string, string>, theirs: readonly Parser.
     const is = other.get(name);
 
     if (is === undefined) lacks.push(name);
-    else if (was && is && was !== is) retyped.push(`'${name}' is ${was} in '${reference}' and ${is} in '${locale}'`);
+    else if (was && is && !covers(is, was)) retyped.push(`'${name}' is ${was} in '${reference}' and ${is} in '${locale}'`);
   });
 
   const adds = other.size > own.size - lacks.length ? [...other.keys()].filter((name) => !own.has(name)) : [];
@@ -532,6 +610,42 @@ const paramsDiffer = (own: ReadonlyMap<string, string>, theirs: readonly Parser.
   ];
 
   return parts.length ? parts.join(', ') : undefined;
+};
+
+/** Whether a key is one of the given keys, or lies under one, as a document's leaves lie under its own. */
+const insideOf = (...tables: readonly { has(key: string): boolean }[]): (key: string) => boolean => {
+  // Each key is read up to the nearest one already answered, so a chain of
+  // keys is walked once.
+  const answered = new Map<string, boolean>();
+
+  return (key) => {
+    const unanswered: string[] = [];
+    let inside = false;
+
+    for (let one: string | undefined = key; one !== undefined;) {
+      if (tables.some((table) => table.has(one!))) {
+        inside = true;
+        break;
+      }
+
+      const known = answered.get(one);
+
+      if (known !== undefined) {
+        inside = known;
+        break;
+      }
+
+      unanswered.push(one);
+
+      const index = one.lastIndexOf('.');
+
+      one = index === -1 ? undefined : one.slice(0, index);
+    }
+
+    unanswered.forEach((one) => answered.set(one, inside));
+
+    return inside;
+  };
 };
 
 /**
@@ -560,6 +674,9 @@ export const derive = async ({
   checkLocales = true,
   extract,
   extractorFailure,
+  extractSelectors,
+  selectorsFailure,
+  diagnostics: reporting,
   documents: detectors = [],
   documentsFailures = [],
   referenceLocale,
@@ -580,6 +697,7 @@ export const derive = async ({
   // payload nobody checks costs less than a key set nobody has.
   const missingExtractor: Diagnostic.T[] = [
     ...(extractorFailure ? [{ code: 'extractor-unreadable' as const, message: `${extractorFailure.message} Payloads stay unchecked.`, cause: extractorFailure.cause }] : []),
+    ...(selectorsFailure ? [{ code: 'extractor-unreadable' as const, message: `${selectorsFailure.message} Plural branches stay unchecked.`, ...selectorsFailure.cause !== undefined && { cause: selectorsFailure.cause } }] : []),
     ...documentsFailures.map(({ message, cause }) => ({ code: 'extractor-unreadable' as const, message: `${message} Its documents are not registered.`, ...cause !== undefined && { cause } })),
   ];
 
@@ -595,6 +713,11 @@ export const derive = async ({
       }],
     };
   }
+
+  const level = levelOf(reporting);
+  const on = (code: Diagnostic.Check): boolean => level(code) !== 'off';
+  const ignored = ignoring(reporting?.ignore);
+  const kept = (locale: string, keys: readonly string[]): string[] => keys.filter((key) => !ignored(locale, key));
 
   const sanitize = sanitizerFor(config, sanitizeLocales);
   const loaders = resolveLoaders ? resolveLoaders(config.loaders, config.sanitizeLocales) : readLoaders(config.loaders, sanitize);
@@ -639,6 +762,7 @@ export const derive = async ({
 
   const failures = failedIn(reference).map(({ descriptor, failure }): Diagnostic.T => ({
     code: 'loader-threw',
+    locale: reference,
     message: `The ${loaderName(descriptor)} loader threw, so its keys are missing.`,
     cause: failure!.cause,
   }));
@@ -739,7 +863,7 @@ export const derive = async ({
 
     const unread = (message: string, cause?: unknown) => ({
       entry: { key, value, params: null },
-      thrown: { code: 'extractor-threw' as const, message, cause },
+      thrown: { code: 'extractor-threw' as const, locale: reference, keys: [key], message, cause },
     });
 
     try {
@@ -755,7 +879,7 @@ export const derive = async ({
 
   const read = Object.keys(table).map(readOne);
   const entries = read.map(({ entry }) => entry);
-  const thrown = read.flatMap(({ thrown: one }) => (one ? [one] : []));
+  const thrown = read.flatMap(({ entry, thrown: one }) => (one && !ignored(reference, entry.key) ? [one] : []));
 
   // A document is read off the values the loaders deliver, before
   // `preprocess`, and its leaves are keys only `'full'` files where it says.
@@ -785,6 +909,7 @@ export const derive = async ({
       if (!threw && leaves === null) continue;
 
       if (!threw && Array.isArray(leaves) && leaves.every((leaf) => typeof leaf === 'string')) return { detector, value, leaves };
+      if (ignored(locale, key)) continue;
 
       const failed = failures.get(detector) ?? { keys: [] };
 
@@ -830,11 +955,17 @@ export const derive = async ({
     }
 
     const where = locale === reference ? '' : ` in '${locale}'`;
-    const failed = [...failures].map(([detector, { keys, threw }]): Diagnostic.T => ({
-      code: 'extractor-threw',
-      message: `The '${detector.from}' document detector threw on, or returned neither null nor a list of leaves for, ${keys.length === 1 ? '1 value' : `${keys.length} values`}${where}, so ${keys.length === 1 ? 'it is no document' : 'they are no documents'}: ${listKeys(keys)}.`,
-      ...threw && { cause: threw.cause },
-    }));
+    const failed = [...failures].map(([detector, { keys: unsorted, threw }]): Diagnostic.T => {
+      const keys = [...unsorted].sort();
+
+      return {
+        code: 'extractor-threw',
+        locale,
+        keys,
+        message: `The '${detector.from}' document detector threw on, or returned neither null nor a list of leaves for, ${keys.length === 1 ? '1 value' : `${keys.length} values`}${where}, so ${keys.length === 1 ? 'it is no document' : 'they are no documents'}: ${listKeys(keys)}.`,
+        ...threw && { cause: threw.cause },
+      };
+    });
 
     return { found, failed };
   };
@@ -870,37 +1001,141 @@ export const derive = async ({
 
   // A key that is a string as well keeps its own type: in both interfaces it
   // would take two payloads at once.
-  const conflicts = [...detected].filter(([key]) => Object.hasOwn(table, key)).map(([key, found]): Diagnostic.T => ({
+  const conflicts = [...detected].filter(([key]) => Object.hasOwn(table, key) && !ignored(reference, key)).map(([key, found]): Diagnostic.T => ({
     code: 'format-mismatch',
+    locale: reference,
+    keys: [key],
     message: `'${key}' is ${documentOf(found)} and ${held({ has: (one) => Object.hasOwn(table, one) }, new Set(), table, key)} in '${reference}': the string key is typed, and the document is not registered.`,
   }));
 
   const overlapping = [...overlaps].flatMap(([locale, paths]): Diagnostic.T[] => {
-    const keys = [...new Set(paths)].sort();
+    const keys = kept(locale, [...new Set(paths)].sort());
 
     return keys.length ? [{
       code: 'key-conflict',
+      locale,
+      keys,
       message: `More than one loader of '${locale}' delivers ${plural(keys.length)}, and only one value of each is kept: ${listKeys(keys)}.`,
     }] : [];
   });
 
   const joins = config.preprocess === undefined || config.preprocess === 'full' || config.preprocess === 'preserveArrays';
-  const collisions = joins ? [...batches].flatMap(([locale, batch]): Diagnostic.T[] => {
-    const keys = joinedTwice(seeds?.[locale] ? merge(seeds[locale], batch) : batch, config.preprocess === 'preserveArrays');
+  const collisions = joins && on('key-collision') ? [...batches].flatMap(([locale, batch]): Diagnostic.T[] => {
+    const keys = kept(locale, joinedTwice(seeds?.[locale] ? merge(seeds[locale], batch) : batch, config.preprocess === 'preserveArrays'));
 
     return keys.length ? [{
       code: 'key-collision',
+      locale,
+      keys,
       message: `'${locale}' spells ${plural(keys.length)} twice, as a dotted key and as nested objects, and only one value of each is kept: ${listKeys(keys)}.`,
     }] : [];
   }) : [];
 
-  const emptyIn = (values: Record<string, unknown>, keys: Iterable<string>, locale: string): Diagnostic.T[] => {
-    const empty = [...keys].filter((key) => values[key] === '').sort();
+  // An editor stores an empty text beside an inline element, so an empty leaf
+  // of a document is no message left out.
+  const emptyIn = (values: Record<string, unknown>, keys: readonly string[], locale: string, held: ReadonlyMap<string, Found>): Diagnostic.T[] => {
+    const inDocument = held.size ? insideOf(held) : () => false;
+    const empty = keys.filter((key) => values[key] === '' && !ignored(locale, key) && !inDocument(key)).sort();
 
     return empty.length ? [{
       code: 'message-empty',
+      locale,
+      keys: empty,
       message: `'${locale}' holds ${plural(empty.length)} whose message is empty, so ${empty.length === 1 ? 'it renders' : 'they render'} nothing and no fallback is read: ${listKeys(empty)}.`,
     }] : [];
+  };
+
+  // The kinds the parser can report, of those a locale's plural rules decide:
+  // a message of this parser holds no other.
+  const selects = typeof extractSelectors === 'function' && on('plural-missing')
+    ? Object.keys(PLURAL_TYPES).filter((kind) => !Array.isArray(extractSelectors.kinds) || extractSelectors.kinds.includes(kind))
+    : [];
+
+  /**
+   * The plural and ordinal selectors of a locale's own messages that lack a
+   * branch for a category the locale has: such a count renders through the
+   * selector's catch-all, or the format's fallback. Each locale is read by
+   * its own rules, the reference among them, and nothing is compared.
+   */
+  const pluralsIn = (locale: string, values: Record<string, unknown>, keys: readonly string[]): Diagnostic.T[] => {
+    if (!selects.length) return [];
+
+    const rules = new Map<string, readonly string[] | undefined>();
+    const categories = (kind: string): readonly string[] | undefined => {
+      if (!rules.has(kind)) rules.set(kind, categoriesOf(locale, PLURAL_TYPES[kind]!));
+
+      return rules.get(kind);
+    };
+
+    const lacking = new Map<string, Set<string>>();
+    const unreadable: string[] = [];
+    let unreadableCause: { cause: unknown } | undefined;
+    let unruled = false;
+
+    keys.forEach((key) => {
+      if (ignored(locale, key)) return;
+
+      let selectors: unknown[];
+
+      try {
+        selectors = [...extractSelectors!(values[key], { key, locale }) as Iterable<unknown>];
+      } catch (cause) {
+        unreadable.push(key);
+        unreadableCause ??= { cause };
+
+        return;
+      }
+
+      if (!selectors.every(isSelector)) {
+        unreadable.push(key);
+
+        return;
+      }
+
+      selectors.forEach((selector) => {
+        if (!selects.includes(selector.kind)) return;
+
+        const has = categories(selector.kind);
+
+        if (!has) {
+          unruled = true;
+
+          return;
+        }
+
+        const lacks = uncovered(selector, has);
+
+        if (!lacks.length) return;
+
+        const stated = lacking.get(key) ?? new Set();
+
+        stated.add(`${selector.param}${selector.kind === 'ordinal' ? ', ordinal' : ''}: ${lacks.join(', ')}`);
+        lacking.set(key, stated);
+      });
+    });
+
+    const found = [...lacking.keys()].sort();
+
+    return [
+      ...(unruled ? [{
+        code: 'locale-unchecked' as const,
+        locale,
+        message: `\`Intl.PluralRules\` has no rules for '${locale}', so the plural branches of its messages were not checked.`,
+      }] : []),
+      ...(found.length ? [{
+        code: 'plural-missing' as const,
+        locale,
+        keys: found,
+        message: `${found.length === 1 ? '1 message' : `${found.length} messages`} of '${locale}' ${found.length === 1 ? 'states' : 'state'} a plural without a branch for every category '${locale}' has, so such a count renders through the selector's catch-all or the format's own fallback unless a branch states its exact number: ${found.slice(0, LISTED).map((key) => `'${key}' (${[...lacking.get(key)!].join('; ')})`).join(', ')}${found.length > LISTED ? ` and ${found.length - LISTED} more` : ''}.`,
+      }] : []),
+      ...(unreadable.length ? [{
+        code: 'extractor-threw' as const,
+        locale,
+        keys: unreadable.sort(),
+        message: `The selector extractor threw on, or returned no selector list for, ${plural(unreadable.length)} in '${locale}', so their plural branches were not checked: ${listKeys(unreadable)}.`,
+        ...unreadableCause,
+      }] : []),
+    ];
   };
 
   // Under a namespace skipped in the reference the schema takes any key, so a
@@ -942,6 +1177,7 @@ export const derive = async ({
     if (unapplied.has(locale)) {
       return [{
         code: 'locale-unchecked',
+        locale,
         message: `The '${locale}' catalogue could not be applied, so '${locale}' was not compared with '${reference}'.`,
         cause: unapplied.get(locale),
       }];
@@ -952,6 +1188,7 @@ export const derive = async ({
     if (failed) {
       return [{
         code: 'locale-unchecked',
+        locale,
         message: `The ${loaderName(failed.descriptor)} loader threw, so '${locale}' was not compared with '${reference}'.`,
         cause: failed.failure!.cause,
       }];
@@ -970,7 +1207,7 @@ export const derive = async ({
     const adding: string[] = [];
 
     const mismatch = (key: string, ours: string, other: string): void => {
-      mismatches.push({ code: 'format-mismatch', message: `'${key}' is ${ours} in '${reference}' and ${other} in '${locale}'.` });
+      if (!ignored(locale, key)) mismatches.push({ code: 'format-mismatch', locale, keys: [key], message: `'${key}' is ${ours} in '${reference}' and ${other} in '${locale}'.` });
     };
 
     // A namespace skipped in any locale is left out on both sides, its
@@ -997,42 +1234,12 @@ export const derive = async ({
       else adding.push(key);
     });
 
-    // Each key is read up to the nearest one already answered, so a chain of
-    // keys is walked once.
-    const answered = new Map<string, boolean>();
-    const inDocument = (key: string): boolean => {
-      const unanswered: string[] = [];
-      let inside = false;
-
-      for (let one: string | undefined = key; one !== undefined;) {
-        if (registered.has(one) || theirs.has(one)) {
-          inside = true;
-          break;
-        }
-
-        const known = answered.get(one);
-
-        if (known !== undefined) {
-          inside = known;
-          break;
-        }
-
-        unanswered.push(one);
-
-        const index = one.lastIndexOf('.');
-
-        one = index === -1 ? undefined : one.slice(0, index);
-      }
-
-      unanswered.forEach((one) => answered.set(one, inside));
-
-      return inside;
-    };
+    const inDocument = insideOf(registered, theirs);
     const compared = registered.size || theirs.size;
     const keys = compared ? all.filter((key) => !inDocument(key)) : all;
     const ours = compared ? [...referenceKeys].filter((key) => !inDocument(key)) : [...referenceKeys];
-    const missing = [...ours.filter((key) => !own.has(key)), ...lacking].sort();
-    const extra = [...keys.filter((key) => !referenceKeys.has(key)), ...adding].sort();
+    const missing = kept(locale, [...ours.filter((key) => !own.has(key)), ...lacking].sort());
+    const extra = kept(locale, [...keys.filter((key) => !referenceKeys.has(key)), ...adding].sort());
     const fallbacks = fallbacksOf(locale);
     const tables = fallbacks.map((fallback) => probe.translations[fallback] ?? {});
     const documentsMissing = new Set(lacking);
@@ -1054,13 +1261,18 @@ export const derive = async ({
     };
     // A message is read as the reference's is, only where the reference's
     // payload was read: a name one side lacks is a call one locale rejects.
+    // What a document holds is left out, as a translation splits it its own
+    // way, and so is a message empty in either locale, which takes nothing.
     const differing: string[] = [];
+    const differingKeys: string[] = [];
     const unreadable: string[] = [];
     let unreadableCause: { cause: unknown } | undefined;
 
-    if (extract) {
+    if (extract && on('param-mismatch')) {
+      const inDocuments = new Set([registered, theirs].flatMap(keysOfDocuments));
+
       entries.forEach(({ key, params }) => {
-        if (params === null || !own.has(key)) return;
+        if (params === null || !own.has(key) || table[key] === '' || values[key] === '' || ignored(locale, key) || inDocuments.has(key)) return;
 
         try {
           const theirParams: unknown[] = [...extract(values[key] as any, { key, locale })];
@@ -1073,7 +1285,10 @@ export const derive = async ({
 
           const differs = paramsDiffer(narrowingIn(key, params), theirParams, reference, locale);
 
-          if (differs) differing.push(`'${key}': ${differs}`);
+          if (differs) {
+            differing.push(`'${key}': ${differs}`);
+            differingKeys.push(key);
+          }
         } catch (cause) {
           unreadable.push(key);
           unreadableCause ??= { cause };
@@ -1089,22 +1304,31 @@ export const derive = async ({
       ...mismatches,
       ...(missing.length ? [{
         code: 'key-missing' as const,
+        locale,
+        keys: missing,
         message: `'${locale}' lacks ${plural(missing.length)} the reference '${reference}' has: ${listKeys(missing)}.${rendered}`,
       }] : []),
       ...(extra.length ? [{
         code: 'key-extra' as const,
+        locale,
+        keys: extra,
         message: `'${locale}' has ${plural(extra.length)} '${reference}' lacks, so no type names them: ${listKeys(extra)}.`,
       }] : []),
-      ...emptyIn(values, all, locale),
+      ...emptyIn(values, all, locale, theirs),
       ...(differing.length ? [{
         code: 'param-mismatch' as const,
+        locale,
+        keys: differingKeys.sort(),
         message: `${differing.length === 1 ? '1 message' : `${differing.length} messages`} of '${locale}' take${differing.length === 1 ? 's' : ''} other parameters than in '${reference}', which the schema types: ${differing.sort().slice(0, LISTED).join('; ')}${differing.length > LISTED ? `; and ${differing.length - LISTED} more` : ''}.`,
       }] : []),
       ...(unreadable.length ? [{
         code: 'extractor-threw' as const,
+        locale,
+        keys: unreadable.sort(),
         message: `The extractor threw on, or returned no parameter list for, ${plural(unreadable.length)} in '${locale}', so their parameters were not compared: ${listKeys(unreadable)}.`,
         ...unreadableCause,
       }] : []),
+      ...pluralsIn(locale, values, all),
     ];
   };
 
@@ -1129,12 +1353,14 @@ export const derive = async ({
       ...conflicts,
       ...overlapping,
       ...collisions,
-      ...emptyIn(table, Object.keys(table), reference),
+      ...emptyIn(table, Object.keys(table), reference, detected),
+      ...pluralsIn(reference, table, Object.keys(table)),
       ...(entries.length || referenceSkipped.length ? [] : [{
         code: 'no-keys' as const,
+        locale: reference,
         message: `No translations were found for '${reference}'. The config names ${Object.keys(probe.translations).map((locale) => `'${locale}'`).join(', ') || 'no locale at all'}.`,
       }]),
       ...compared,
-    ],
+    ].filter(({ code }) => FATAL.has(code) || on(code as Diagnostic.Check)),
   };
 };

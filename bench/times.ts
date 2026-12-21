@@ -2,7 +2,7 @@ import type { Collection } from '../src/types.js';
 
 import { record, time } from './collect.ts';
 import { of, SHAPES, SIZES, withDocuments } from './data.ts';
-import { collection, config, detector, emit, extract, probe } from './subject.ts';
+import { collection, config, detector, emit, extract, probe, selectors } from './subject.ts';
 
 // Each size warms the code for the next, and the largest is timed once: a
 // generation derives and emits once per build and once per change.
@@ -42,4 +42,25 @@ for (const keys of asked ? SIZES : []) {
   record(`derive, ${of(keys, 'namespaces')}, one in four a document`, 'time', 'ms', await time(async () => { derived = await collection({ config: input, probe: probe(), extract, documents: [detector] }); }, rounds(keys)));
 
   if (derived?.documents?.length !== keys / 4 || derived.diagnostics.length) throw new Error(`The collection of ${of(keys, 'namespaces')}, one in four a document, is not what it should be.`);
+}
+
+// A selector extractor reads every message of each locale, and each plural it
+// reports is held against the locale's categories. A tree that reads no
+// `extractSelectors` has no such rows.
+let selected = false;
+
+await collection({
+  config: config(SIZES[0], 'namespaces'),
+  probe: probe(),
+  extract,
+  extractSelectors: (...args) => { selected = true; return selectors(...args); },
+});
+
+for (const keys of selected ? SIZES : []) {
+  const input = config(keys, 'namespaces');
+  let derived: Collection | undefined;
+
+  record(`derive, ${of(keys, 'namespaces')}, with a selector extractor`, 'time', 'ms', await time(async () => { derived = await collection({ config: input, probe: probe(), extract, extractSelectors: selectors }); }, rounds(keys)));
+
+  if (derived?.entries.length !== keys || derived.diagnostics.length) throw new Error(`The collection of ${of(keys, 'namespaces')}, with a selector extractor, is not what it should be.`);
 }

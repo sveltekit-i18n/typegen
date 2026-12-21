@@ -13,10 +13,11 @@ import type { Collected } from '../../src/collect.js';
 
 import { derive as deriveWith } from '../../src/derive.js';
 import type { DeriveInput } from '../../src/derive.js';
+import { grade, ignoring, levelOf, misstated } from '../../src/diagnostics.js';
 import { emit, placeholder } from '../../src/emit.js';
 import { duplicateKeys, duplicatesIn } from '../../src/json.js';
 import { typegen } from '../../src/plugin.js';
-import type { Entry } from '../../src/types.js';
+import type { Diagnostic, Entry } from '../../src/types.js';
 import { writeIfChanged } from '../../src/write.js';
 
 // The plugin's own bookkeeping is driven in process; the collection it starts
@@ -1228,6 +1229,80 @@ describe('derive', () => {
       ]);
     });
 
+    it('reports a parameter whose kinds do not cover the reference\'s, and none that covers more', async () => {
+      const kinds: Record<string, unknown> = { number: 'number', wide: ['number', 'string'], other: ['string', 'date'], open: ['string', 'unknown'], opener: ['number', 'unknown'] };
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract: ((value: string) => [{ name: 'n', kind: kinds[value] }]) as any,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ wider: 'number', narrower: 'wide', partly: 'wide', opened: 'number', closed: 'opener' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ wider: 'wide', narrower: 'number', partly: 'other', opened: 'open', closed: 'other' }) },
+          ],
+        },
+      });
+
+      expect(of(collection, 'param-mismatch')).toEqual([
+        "2 messages of 'cs' take other parameters than in 'en', which the schema types: 'home.narrower': 'n' is number | string in 'en' and number in 'cs'; 'home.partly': 'n' is number | string in 'en' and date | string in 'cs'.",
+      ]);
+    });
+
+    it('reports an empty message of another locale once, and compares no parameters of it', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ greeting: 'Hi {{name}}' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ greeting: '' }) },
+          ],
+        },
+      });
+
+      expect(collection.diagnostics.map(({ code }) => code)).toEqual(['message-empty']);
+    });
+
+    it('compares no parameters with an empty message of the reference', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ greeting: '' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ greeting: 'Ahoj {{name}}' }) },
+          ],
+        },
+      });
+
+      expect(collection.diagnostics.map(({ code, locale }) => ({ code, locale }))).toEqual([{ code: 'message-empty', locale: 'en' }]);
+    });
+
+    it('names the locale and the keys of a message the extractor could not read', async () => {
+      const collection = await derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract,
+        config: {
+          initLocale: 'en',
+          loaders: [
+            { namespace: 'home', locale: 'en', loader: loader({ odd: 'unreadable', bad: 'fine', ok: 'x' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ odd: 'x', bad: 'unreadable', ok: 'x' }) },
+          ],
+        },
+      });
+
+      expect(collection.diagnostics.map(({ code, locale, keys }) => ({ code, locale, keys }))).toEqual([
+        { code: 'extractor-threw', locale: 'en', keys: ['home.odd'] },
+        { code: 'extractor-threw', locale: 'cs', keys: ['home.bad'] },
+      ]);
+    });
+
     it('compares no parameters without an extractor, nor where the reference\'s were not read', async () => {
       const collection = await derive({
         probe: probeFactory(),
@@ -1243,6 +1318,270 @@ describe('derive', () => {
       });
 
       expect(collection.diagnostics.map(({ code }) => code)).toEqual(['extractor-threw']);
+    });
+
+    describe('graded by the diagnostics option', () => {
+      const config = {
+        initLocale: 'en',
+        loaders: [
+          { namespace: 'home', locale: 'en', loader: loader({ title: 'Hi {{name}}', empty: '', legacy: { old: '' }, only: 'en' }) },
+          { namespace: 'home', locale: 'cs', loader: loader({ title: 'Ahoj {{jmeno}}', empty: '', legacy: { old: '', gone: 'x' }, extra: 'cs' }) },
+        ],
+      };
+
+      it('names the locale and every key of what a check finds', async () => {
+        const collection = await derive({ probe: probeFactory(), sanitizeLocales, extract, config });
+
+        expect(collection.diagnostics.map(({ code, locale, keys }) => ({ code, locale, keys }))).toEqual([
+          { code: 'message-empty', locale: 'en', keys: ['home.empty', 'home.legacy.old'] },
+          { code: 'key-missing', locale: 'cs', keys: ['home.only'] },
+          { code: 'key-extra', locale: 'cs', keys: ['home.extra', 'home.legacy.gone'] },
+          { code: 'message-empty', locale: 'cs', keys: ['home.empty', 'home.legacy.old'] },
+          { code: 'param-mismatch', locale: 'cs', keys: ['home.title'] },
+        ]);
+      });
+
+      it('reports nothing of a check that is off, and does not run it', async () => {
+        const read = vi.fn(extract!);
+        const collection = await derive({
+          probe: probeFactory(),
+          sanitizeLocales,
+          extract: read,
+          config,
+          diagnostics: { checks: { 'param-mismatch': 'off', 'message-empty': 'off', 'key-extra': 'off' } },
+        });
+
+        expect(collection.diagnostics.map(({ code }) => code)).toEqual(['key-missing']);
+        // The reference's messages alone, for the schema.
+        expect(read.mock.calls.every(([, context]) => context?.locale === 'en')).toBe(true);
+        expect(read).toHaveBeenCalledTimes(4);
+      });
+
+      it('leaves out the keys the ignore patterns name, by locale and by wildcard', async () => {
+        const collection = await derive({
+          probe: probeFactory(),
+          sanitizeLocales,
+          extract,
+          config,
+          diagnostics: { ignore: ['home.legacy.*', 'cs:home.extra', 'en:*.empty', 'c*:home.title', 'de:home.only'] },
+        });
+
+        expect(collection.diagnostics.map(({ code, locale, keys }) => ({ code, locale, keys }))).toEqual([
+          { code: 'key-missing', locale: 'cs', keys: ['home.only'] },
+          { code: 'message-empty', locale: 'cs', keys: ['home.empty'] },
+        ]);
+        expect(of(collection, 'message-empty')).toEqual([
+          "'cs' holds 1 key whose message is empty, so it renders nothing and no fallback is read: 'home.empty'.",
+        ]);
+      });
+
+      it('ignores a key in what two loaders deliver, in a key spelled twice and in a document', async () => {
+        const input = {
+          probe: probeFactory(),
+          sanitizeLocales,
+          extract: null,
+          config: {
+            initLocale: 'en',
+            loaders: [
+              { namespace: 'home', locale: 'en', loader: loader({ 'a.b': 1, 'a': { b: 2 }, 'title': 'A' }) },
+              { namespace: 'home', locale: 'en', loader: loader({ title: 'B' }) },
+            ],
+          },
+        };
+
+        expect((await derive(input)).diagnostics.map(({ code, keys }) => ({ code, keys }))).toEqual([
+          { code: 'key-conflict', keys: ['home.title'] },
+          { code: 'key-collision', keys: ['home.a.b'] },
+        ]);
+        expect((await derive({ ...input, probe: probeFactory(), diagnostics: { ignore: ['*:home.title', 'home.a.*'] } })).diagnostics).toEqual([]);
+        expect((await derive({ ...input, probe: probeFactory(), diagnostics: { checks: { 'key-collision': 'off', 'key-conflict': 'off' } } })).diagnostics).toEqual([]);
+      });
+
+      it('ignores a key the extractor throws on in the reference', async () => {
+        const picky = ((value: unknown, context: { key: string }) => {
+          if (context.key === 'home.broken') throw new Error('unreadable');
+
+          return extract!(value, context);
+        }) as typeof extract;
+        const input = {
+          sanitizeLocales,
+          extract: picky,
+          config: { initLocale: 'en', loaders: [{ namespace: 'home', locale: 'en', loader: loader({ broken: '{', title: 'Hi' }) }] },
+        };
+
+        expect((await derive({ ...input, probe: probeFactory() })).diagnostics.map(({ code, locale, keys }) => ({ code, locale, keys }))).toEqual([
+          { code: 'extractor-threw', locale: 'en', keys: ['home.broken'] },
+        ]);
+        expect((await derive({ ...input, probe: probeFactory(), diagnostics: { ignore: ['*:home.*'] } })).diagnostics).toEqual([]);
+      });
+
+      it('never turns off what keeps the previous artifact', async () => {
+        const collection = await derive({
+          probe: probeFactory(),
+          sanitizeLocales,
+          extract: null,
+          config: { initLocale: 'en', loaders: [{ namespace: 'home', locale: 'en', loader: async () => { throw new Error('down'); } }] },
+          diagnostics: { checks: { 'loader-threw': 'off', 'no-keys': 'off' } as never },
+        });
+
+        expect(collection.diagnostics.map(({ code, locale }) => ({ code, locale }))).toEqual([{ code: 'loader-threw', locale: 'en' }, { code: 'no-keys', locale: 'en' }]);
+      });
+    });
+
+    describe('the plural branches', () => {
+      type Stated = { param?: string; kind?: string; branches: string[]; fallback?: string };
+
+      // A message states its selectors as JSON, as a parser would report them.
+      const selectorsOf = (kinds?: string[]) => Object.assign(vi.fn((value: unknown) => {
+        if (value === 'unreadable') throw new Error('unreadable');
+        if (value === 'shapeless') return [{ param: 'n' }];
+
+        return typeof value === 'string' && value.startsWith('[') ? JSON.parse(value) as unknown[] : [];
+      }), kinds && { kinds });
+
+      const message = (...selectors: Stated[]): string => JSON.stringify(selectors.map((selector) => ({ param: 'n', kind: 'plural', ...selector })));
+
+      const check = (catalogues: Record<string, Record<string, unknown>>, input: Partial<DeriveInput> = {}) => derive({
+        probe: probeFactory(),
+        sanitizeLocales,
+        extract: null,
+        extractSelectors: selectorsOf(['plural', 'ordinal', 'select']),
+        config: { initLocale: Object.keys(catalogues)[0], loaders: Object.keys(catalogues).map((locale) => ({ namespace: 'shop', locale, loader: loader(catalogues[locale]) })) },
+        diagnostics: { checks: { 'key-missing': 'off', 'key-extra': 'off' } },
+        ...input,
+      });
+
+      it('reports a category of the locale no branch covers, in each locale by its own rules', async () => {
+        const icu = message({ branches: ['one', 'other'], fallback: 'other' });
+        const collection = await check({ en: { items: icu }, cs: { items: icu }, ja: { items: message({ branches: ['other'], fallback: 'other' }) } });
+
+        expect(collection.diagnostics).toEqual([{
+          code: 'plural-missing',
+          locale: 'cs',
+          keys: ['shop.items'],
+          message: "1 message of 'cs' states a plural without a branch for every category 'cs' has, so such a count renders through the selector's catch-all or the format's own fallback unless a branch states its exact number: 'shop.items' (n: few, many).",
+        }]);
+      });
+
+      it('reads the reference locale too, and a locale alone', async () => {
+        const collection = await check({ cs: { items: message({ branches: ['one', 'few', 'other'], fallback: 'other' }) } });
+
+        expect(of(collection, 'plural-missing')).toEqual([
+          "1 message of 'cs' states a plural without a branch for every category 'cs' has, so such a count renders through the selector's catch-all or the format's own fallback unless a branch states its exact number: 'shop.items' (n: many).",
+        ]);
+      });
+
+      it('takes `other` as covered by a catch-all that is no category of the locale, and by no other', async () => {
+        const collection = await check({
+          en: {
+            // MessageFormat 2: the nameless catch-all.
+            nameless: message({ branches: ['one', '*'], fallback: '*' }),
+            // Fluent: the default variant is a category itself.
+            named: message({ branches: ['other', 'one'], fallback: 'one' }),
+            category: message({ branches: ['one'], fallback: 'one' }),
+            // Curly: no catch-all among the branches.
+            none: message({ branches: ['one', 'other'] }),
+            bare: message({ branches: ['one'] }),
+            // A catch-all covers `other` alone.
+            alone: message({ branches: ['*'], fallback: '*' }),
+          },
+        });
+
+        expect(collection.diagnostics.map(({ keys }) => keys)).toEqual([['shop.alone', 'shop.bare', 'shop.category']]);
+        expect(collection.diagnostics[0].message).toContain("'shop.alone' (n: one), 'shop.bare' (n: other), 'shop.category' (n: other)");
+      });
+
+      it('takes an exact number as covering no category', async () => {
+        const collection = await check({
+          en: {
+            icu: message({ branches: ['=0', '=1', 'other'], fallback: 'other' }),
+            bare: message({ branches: ['0', '1', 'other'], fallback: 'other' }),
+          },
+        });
+
+        expect(collection.diagnostics[0].message).toContain("'shop.bare' (n: one), 'shop.icu' (n: one)");
+      });
+
+      it('reads an ordinal by the ordinal rules, and leaves a select alone', async () => {
+        const collection = await check({
+          en: {
+            place: message({ param: 'place', kind: 'ordinal', branches: ['one', 'two', 'other'], fallback: 'other' }),
+            cardinal: message({ branches: ['one', 'other'], fallback: 'other' }),
+            gender: message({ param: 'gender', kind: 'select', branches: ['female'] }),
+            unknown: message({ kind: 'range', branches: [] }),
+          },
+        });
+
+        expect(of(collection, 'plural-missing')).toEqual([
+          "1 message of 'en' states a plural without a branch for every category 'en' has, so such a count renders through the selector's catch-all or the format's own fallback unless a branch states its exact number: 'shop.place' (place, ordinal: few).",
+        ]);
+      });
+
+      it('names each selector of a message once, a nested one among them', async () => {
+        const inner = { param: 'm', branches: ['one', 'other'], fallback: 'other', when: [{ param: 'n', branch: 'one' }] };
+        const collection = await check({ cs: { both: message({ branches: ['one', 'few', 'many', 'other'], fallback: 'other' }, inner, inner, { branches: ['other'] }) } });
+
+        expect(collection.diagnostics[0].message).toContain("'shop.both' (m: few, many; n: one, few, many).");
+      });
+
+      it('checks only the kinds the parser says it reports', async () => {
+        const catalogues = { en: { place: message({ kind: 'ordinal', branches: ['other'] }), items: message({ branches: ['other'] }) } };
+
+        expect((await check(catalogues, { extractSelectors: selectorsOf(['plural']) })).diagnostics[0].keys).toEqual(['shop.items']);
+        expect((await check(catalogues, { extractSelectors: selectorsOf() })).diagnostics[0].keys).toEqual(['shop.items', 'shop.place']);
+
+        const selects = selectorsOf(['select']);
+
+        expect((await check(catalogues, { extractSelectors: selects })).diagnostics).toEqual([]);
+        expect(selects).not.toHaveBeenCalled();
+      });
+
+      it('checks nothing without an extractor, nor while the check is off, and says nothing of it', async () => {
+        const catalogues = { cs: { items: message({ branches: ['one'] }) } };
+        const extractSelectors = selectorsOf(['plural']);
+
+        expect((await check(catalogues, { extractSelectors: null })).diagnostics).toEqual([]);
+        expect((await check(catalogues, { extractSelectors: undefined })).diagnostics).toEqual([]);
+        expect((await check(catalogues, { extractSelectors, diagnostics: { checks: { 'plural-missing': 'off' } } })).diagnostics).toEqual([]);
+        expect(extractSelectors).not.toHaveBeenCalled();
+      });
+
+      it('reads no ignored key', async () => {
+        const extractSelectors = selectorsOf(['plural']);
+        const collection = await check({ cs: { items: message({ branches: ['one'] }), cart: message({ branches: ['one'] }) } }, { extractSelectors, diagnostics: { ignore: ['cs:shop.items'] } });
+
+        expect(collection.diagnostics.map(({ keys }) => keys)).toEqual([['shop.cart']]);
+        expect(extractSelectors).toHaveBeenCalledTimes(1);
+        expect(extractSelectors).toHaveBeenCalledWith(message({ branches: ['one'] }), { key: 'shop.cart', locale: 'cs' });
+      });
+
+      it('reports a message the extractor cannot read, and one it reports no selector list for', async () => {
+        const collection = await check({ en: { odd: 'unreadable', shapeless: 'shapeless', fine: message({ branches: ['one', 'other'] }) } });
+
+        expect(collection.diagnostics.map(({ code, locale, keys, message: text }) => ({ code, locale, keys, text }))).toEqual([{
+          code: 'extractor-threw',
+          locale: 'en',
+          keys: ['shop.odd', 'shop.shapeless'],
+          text: "The selector extractor threw on, or returned no selector list for, 2 keys in 'en', so their plural branches were not checked: 'shop.odd', 'shop.shapeless'.",
+        }]);
+        expect((collection.diagnostics[0].cause as Error).message).toBe('unreadable');
+      });
+
+      it('leaves a locale Intl has no plural rules for unchecked, and says so once', async () => {
+        const stated = message({ branches: ['one'] });
+        const collection = await check({ en: { fine: message({ branches: ['one', 'other'] }) }, tlh: { items: stated, cart: stated, plain: 'text' }, 'not a locale': { items: stated } });
+
+        expect(collection.diagnostics.map(({ code, locale, message: text }) => ({ code, locale, text }))).toEqual([
+          { code: 'locale-unchecked', locale: 'tlh', text: "`Intl.PluralRules` has no rules for 'tlh', so the plural branches of its messages were not checked." },
+          { code: 'locale-unchecked', locale: 'not a locale', text: "`Intl.PluralRules` has no rules for 'not a locale', so the plural branches of its messages were not checked." },
+        ]);
+      });
+
+      it('reports a selector extractor that was asked for and not read', async () => {
+        const collection = await check({ en: { title: 'A' } }, { extractSelectors: null, selectorsFailure: { message: "'parser' has no 'extractSelectorsFactory' export." } });
+
+        expect(collection.diagnostics).toEqual([{ code: 'extractor-unreadable', message: "'parser' has no 'extractSelectorsFactory' export. Plural branches stay unchecked." }]);
+      });
     });
   });
 
@@ -1358,6 +1697,7 @@ describe('derive', () => {
 
       expect(codes(collection)).toEqual(['locale-unchecked']);
       expect(collection.diagnostics[0].message).toBe("The 'cs' > 'n' loader threw, so 'cs' was not compared with 'en'.");
+      expect(collection.diagnostics[0].locale).toBe('cs');
       expect(collection.entries.map(({ key }) => key)).toEqual(['n.a']);
     });
 
@@ -1439,8 +1779,8 @@ describe('derive', () => {
         },
       });
 
-      expect(collection.diagnostics.map(({ code, message }) => [code, message])).toEqual([
-        ['locale-unchecked', "The 'cs' catalogue could not be applied, so 'cs' was not compared with 'en'."],
+      expect(collection.diagnostics.map(({ code, locale, message }) => [code, locale, message])).toEqual([
+        ['locale-unchecked', 'cs', "The 'cs' catalogue could not be applied, so 'cs' was not compared with 'en'."],
       ]);
       expect(collection.entries.map(({ key }) => key)).toEqual(['n.a']);
     });
@@ -1789,6 +2129,8 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([{
         code: 'format-mismatch',
         message: "'intro.welcome' is a document of '@fixture/slate' and a string in 'en': the string key is typed, and the document is not registered.",
+        locale: 'en',
+        keys: ['intro.welcome'],
       }]);
     });
 
@@ -1808,6 +2150,8 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([{
         code: 'format-mismatch',
         message: `'page.terms' is a document of '@fixture/slate' in 'en' and ${named} in 'cs'.`,
+        locale: 'cs',
+        keys: ['page.terms'],
       }]);
     });
 
@@ -1826,7 +2170,45 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([{
         code: 'format-mismatch',
         message: `'page.terms' is ${named} in 'en' and a document of '@fixture/slate' in 'cs'.`,
+        locale: 'cs',
+        keys: ['page.terms'],
       }]);
+    });
+
+    it('compares no parameters of a document\'s leaves, which another locale orders its own way', async () => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ title: 'Hi {{name}}', terms: doc(['Hi {{name}}', ' you have {{count}}']) }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ title: 'Ahoj {{jmeno}}', terms: doc(['Máte {{count}}', ', {{name}}']) }) },
+        ],
+      });
+
+      expect(collection.diagnostics).toEqual([expect.objectContaining({ code: 'param-mismatch', locale: 'cs', keys: ['page.title'] })]);
+    });
+
+    it('compares the parameters of a message whose key lies under a document\'s', async () => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ terms: doc(['Hi {{name}}']), 'terms.extra': 'Hi {{name}}' }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ terms: doc(['Ahoj {{jmeno}}']), 'terms.extra': 'Ahoj {{jmeno}}' }) },
+        ],
+      });
+
+      expect(collection.diagnostics).toEqual([expect.objectContaining({ code: 'param-mismatch', locale: 'cs', keys: ['page.terms.extra'] })]);
+    });
+
+    it.each([
+      ['a document of the other locale too', [{ type: 'link', url: '/cs/{{adresa}}', data: { code: 'ahoj' }, children: [{ text: 'Odkaz' }] }], []],
+      ['no document in the other locale', { 0: { url: '/cs/{{adresa}}', data: { code: 'ahoj' } } }, ['format-mismatch']],
+    ])('compares no parameters of what a document holds beside its text, %s', async (_, theirs, codes) => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ terms: [{ type: 'link', url: '/en/{{slug}}', data: { code: 'hi {{name}}' }, children: [{ text: 'Link' }] }] }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ terms: theirs }) },
+        ],
+      });
+
+      expect(collection.diagnostics.map(({ code }) => code)).toEqual(codes);
     });
 
     it('compares the documents of two locales, not their leaves', async () => {
@@ -1840,6 +2222,31 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([]);
     });
 
+    it('reports no empty text leaf of a document, in either locale, and still an empty message beside it', async () => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ terms: doc(['', 'Terms', '']), title: '' }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ terms: doc(['', 'Podmínky', '']), title: '' }) },
+        ],
+      });
+
+      expect(collection.diagnostics.filter(({ code }) => code === 'message-empty').map(({ locale, keys }) => ({ locale, keys }))).toEqual([
+        { locale: 'en', keys: ['page.title'] },
+        { locale: 'cs', keys: ['page.title'] },
+      ]);
+    });
+
+    it('reports an empty string of a locale that holds no document where the reference does', async () => {
+      const collection = await run({
+        loaders: [
+          { namespace: 'page', locale: 'en', loader: loader({ terms: doc(['Terms']) }) },
+          { namespace: 'page', locale: 'cs', loader: loader({ terms: { note: '' } }) },
+        ],
+      });
+
+      expect(collection.diagnostics.find(({ code }) => code === 'message-empty')).toMatchObject({ locale: 'cs', keys: ['page.terms.note'] });
+    });
+
     it('reports a document another locale lacks once, by its key', async () => {
       const collection = await run({
         loaders: [
@@ -1851,6 +2258,8 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([{
         code: 'key-missing',
         message: "'cs' lacks 1 key the reference 'en' has: 'page.terms'.",
+        locale: 'cs',
+        keys: ['page.terms'],
       }]);
     });
 
@@ -1865,6 +2274,8 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([{
         code: 'key-extra',
         message: "'cs' has 1 key 'en' lacks, so no type names them: 'page.terms'.",
+        locale: 'cs',
+        keys: ['page.terms'],
       }]);
     });
 
@@ -1892,6 +2303,8 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([{
         code: 'key-missing',
         message: "'cs' lacks 2 keys the reference 'en' has: 'a.body', 'a.t'. They render from 'en'.",
+        locale: 'cs',
+        keys: ['a.body', 'a.t'],
       }]);
     });
 
@@ -1937,21 +2350,38 @@ describe('derive', () => {
       expect(collection.documents?.map(({ key }) => key)).toEqual(['fine']);
       expect(collection.diagnostics).toEqual([{
         code: 'extractor-threw',
+        locale: 'en',
+        keys: ['thrown', 'wrong'],
         message: "The '@fixture/picky' document detector threw on, or returned neither null nor a list of leaves for, 2 values, so they are no documents: 'thrown', 'wrong'.",
         cause: new Error('unreadable'),
       }]);
     });
 
+    it('leaves out a detector failure on a key the ignore patterns name', async () => {
+      const picky = (value: unknown, { key }: { key: string }) => (key.endsWith('.doc') ? 42 as any : slate(value));
+      const config = { translations: { en: { home: { doc: doc(['a']) }, page: { doc: doc(['b']) } } } };
+      const documents = [{ from: '@fixture/picky', detect: picky }];
+
+      expect((await run(config, { documents })).diagnostics.map(({ code, keys }) => ({ code, keys }))).toEqual([
+        { code: 'extractor-threw', keys: ['home.doc', 'page.doc'] },
+      ]);
+      expect((await run(config, { documents, diagnostics: { ignore: ['*:home.*', '*:page.*'] } })).diagnostics).toEqual([]);
+      expect((await run(config, { documents, diagnostics: { ignore: ['*:home.*'] } })).diagnostics.map(({ code, keys, message }) => ({ code, keys, message }))).toEqual([
+        { code: 'extractor-threw', keys: ['page.doc'], message: "The '@fixture/picky' document detector threw on, or returned neither null nor a list of leaves for, 1 value, so it is no document: 'page.doc'." },
+      ]);
+    });
+
     it('reports a detector that fails on every value once per locale', async () => {
       const catalogue = { n: Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`k${index}`, { v: 'x' }])) };
-      const named = "'page', 'page.n', 'page.n.k0', 'page.n.k1', 'page.n.k2', 'page.n.k3', 'page.n.k4', 'page.n.k5', 'page.n.k6', 'page.n.k7' and 3 more";
+      const keys = ['page', 'page.n', ...Array.from({ length: 11 }, (_, index) => `page.n.k${index}`)].sort();
+      const named = "'page', 'page.n', 'page.n.k0', 'page.n.k1', 'page.n.k10', 'page.n.k2', 'page.n.k3', 'page.n.k4', 'page.n.k5', 'page.n.k6' and 3 more";
       const collection = await run({
         loaders: [{ namespace: 'page', locale: ['en', 'cs'], loader: loader(catalogue) }],
       }, { documents: [{ from: 'lazy', detect: () => undefined as any }] });
 
       expect(collection.diagnostics).toEqual([
-        { code: 'extractor-threw', message: `The 'lazy' document detector threw on, or returned neither null nor a list of leaves for, 13 values, so they are no documents: ${named}.` },
-        { code: 'extractor-threw', message: `The 'lazy' document detector threw on, or returned neither null nor a list of leaves for, 13 values in 'cs', so they are no documents: ${named}.` },
+        { code: 'extractor-threw', locale: 'en', keys, message: `The 'lazy' document detector threw on, or returned neither null nor a list of leaves for, 13 values, so they are no documents: ${named}.` },
+        { code: 'extractor-threw', locale: 'cs', keys, message: `The 'lazy' document detector threw on, or returned neither null nor a list of leaves for, 13 values in 'cs', so they are no documents: ${named}.` },
       ]);
     });
 
@@ -2072,6 +2502,8 @@ describe('derive', () => {
       expect(collection.diagnostics).toEqual([{
         code: 'format-mismatch',
         message: "'page.a.b' is a document of '@fixture/slate' and a string in 'en': the string key is typed, and the document is not registered.",
+        locale: 'en',
+        keys: ['page.a.b'],
       }]);
     });
 
@@ -2134,6 +2566,110 @@ describe('derive', () => {
   });
 });
 
+describe('the diagnostics option', () => {
+  const found: Diagnostic.T[] = [
+    { code: 'key-missing', locale: 'cs', keys: ['b'], message: 'cs lacks b' },
+    { code: 'message-empty', locale: 'en', keys: ['a'], message: 'en empty' },
+    { code: 'key-duplicate', file: 'en.json', keys: ['a'], message: 'twice' },
+    { code: 'key-extra', locale: 'cs', keys: ['c'], message: 'cs adds c' },
+    { code: 'loader-threw', message: 'threw' },
+    { code: 'key-missing', locale: 'cs', keys: ['a'], message: 'cs lacks a' },
+  ];
+
+  it('grades a check a warning, and what keeps the artifact an error', () => {
+    expect(grade(found).map(({ code, severity }) => `${code}: ${severity}`)).toEqual([
+      'loader-threw: error',
+      'key-duplicate: warning',
+      'key-missing: warning',
+      'key-missing: warning',
+      'key-extra: warning',
+      'message-empty: warning',
+    ]);
+  });
+
+  it('orders what it grades by locale, code and message, whatever order it was found in', () => {
+    const order = grade(found).map(({ message }) => message);
+
+    expect(order).toEqual(['threw', 'twice', 'cs lacks a', 'cs lacks b', 'cs adds c', 'en empty']);
+    expect(grade([...found].reverse()).map(({ message }) => message)).toEqual(order);
+  });
+
+  it('grades by the level stated, and drops a check that is off', () => {
+    const graded = grade(found, { checks: { 'key-missing': 'error', 'key-extra': 'off', 'message-empty': 'warn', 'loader-threw': 'off' } as never });
+
+    expect(graded.map(({ code, severity }) => `${code}: ${severity}`)).toEqual([
+      'loader-threw: error',
+      'key-duplicate: warning',
+      'key-missing: error',
+      'key-missing: error',
+      'message-empty: warning',
+    ]);
+  });
+
+  it('grades every warning an error under strict, and still drops a check that is off', () => {
+    const graded = grade(found, { strict: true, checks: { 'key-extra': 'off' } });
+
+    expect(graded.map(({ severity }) => severity)).toEqual(['error', 'error', 'error', 'error', 'error']);
+    expect(graded.some(({ code }) => code === 'key-extra')).toBe(false);
+  });
+
+  it('reads a level it does not know, and a prototype name, as a warning', () => {
+    expect(levelOf({ checks: { 'key-missing': 'fatal' } as never })('key-missing')).toBe('warn');
+    expect(levelOf({ checks: Object.create({ 'key-missing': 'off' }) as never })('key-missing')).toBe('warn');
+    expect(levelOf()('key-missing')).toBe('warn');
+  });
+
+  it('matches an ignore pattern by locale and by wildcard, dots included', () => {
+    const ignored = ignoring(['legacy.*', 'cs:shop.*.title', 'de-*:*', '*:a:b', 'exact', '*.end', 'a*b*c']);
+
+    expect([
+      ignored('en', 'legacy.a.b'),
+      ignored('en', 'legacy'),
+      ignored('cs', 'shop.cart.title'),
+      ignored('cs', 'shop.a.b.title'),
+      ignored('en', 'shop.cart.title'),
+      ignored('cs', 'shop.title'),
+      ignored('de-AT', 'anything'),
+      ignored('de', 'anything'),
+      ignored('en', 'a:b'),
+      ignored('en', 'exact'),
+      ignored('en', 'exact.not'),
+      ignored('en', 'the.end'),
+      ignored('en', 'axbxc'),
+      ignored('en', 'abc'),
+      ignored('en', 'ab'),
+      ignored('en', 'acb'),
+    ]).toEqual([true, false, true, true, false, false, true, false, true, true, false, true, true, true, false, false]);
+    expect(ignoring()('en', 'a')).toBe(false);
+  });
+
+  it('matches a pattern of many wildcards without backtracking', () => {
+    const ignored = ignoring([`${'a*'.repeat(5_000)}b`]);
+
+    expect(ignored('en', 'a'.repeat(50_000))).toBe(false);
+    expect(ignored('en', `${'a'.repeat(50_000)}b`)).toBe(true);
+  });
+
+  it('tells what an option states that it cannot read', () => {
+    expect(misstated(undefined)).toBeUndefined();
+    expect(misstated({ checks: { 'key-missing': 'error', 'plural-missing': 'off' }, ignore: ['a'], strict: true })).toBeUndefined();
+    expect(misstated({ checks: { 'key-missing': undefined }, ignore: undefined, strict: undefined })).toBeUndefined();
+    expect(misstated([])).toBe('`diagnostics` is no object.');
+    expect(misstated({ checks: { 'key-mising': 'error' } })).toBe("`diagnostics.checks` names 'key-mising', which is no diagnostic code.");
+    expect(misstated({ checks: { 'loader-threw': 'off' } })).toBe("`diagnostics.checks` names 'loader-threw', which is always an error: the key set cannot be trusted.");
+    expect(misstated({ checks: { 'key-missing': 'eror' } })).toBe("`diagnostics.checks['key-missing']` is none of 'off', 'warn' and 'error'.");
+    expect(misstated({ ignore: 'a' })).toBe('`diagnostics.ignore` is no list of patterns.');
+    expect(misstated({ check: { 'key-missing': 'error' } })).toBe("`diagnostics` holds 'check', which is none of 'checks', 'ignore' and 'strict'.");
+    expect(misstated({ 'key-missing': 'error' })).toBe("`diagnostics` holds 'key-missing', which is none of 'checks', 'ignore' and 'strict'.");
+    expect(misstated({ strict: 'yes' })).toBe('`diagnostics.strict` is no boolean.');
+  });
+
+  it('is refused by the plugin where it cannot be read', () => {
+    expect(() => typegen({ config: 'src/lib/i18n.js', diagnostics: { checks: { 'key-missing': 'eror' as never } } })).toThrow("[sveltekit-i18n-typegen] `diagnostics.checks['key-missing']` is none of 'off', 'warn' and 'error'.");
+    expect(() => typegen({ config: 'src/lib/i18n.js', diagnostics: { strict: true } })).not.toThrow();
+  });
+});
+
 describe('a JSON catalogue', () => {
   it('names each key an object states twice, by its dotted path', () => {
     const text = '{"a": 0, "a": 1, "b": {"c": [{"d": 1}, {"d": 2, "d": 3}]}, "e": "{\\"a\\": 1, \\"a\\": 2}", "f\\\\\\"": 0, "f\\\\\\"": 1, "__proto__": 0, "__proto__": 1}';
@@ -2154,13 +2690,21 @@ describe('a JSON catalogue', () => {
 
     try {
       await writeFile(resolve(root, 'twice.json'), '{"title": "A", "title": "B", "x": {"y": 1, "y": 2}}');
+      await writeFile(resolve(root, 'marked.json'), '\uFEFF{"title": "A", "title": "B"}');
       await writeFile(resolve(root, 'once.json'), '{"title": "A"}');
       await writeFile(resolve(root, 'broken.json'), '{"title": "A", "title"');
       await writeFile(resolve(root, 'script.js'), '{"title": "A", "title": "B"}');
 
-      expect(await duplicatesIn(['twice.json', 'once.json', 'broken.json', 'script.js', 'gone.json'].map((name) => resolve(root, name)), root)).toEqual([{
+      expect(await duplicatesIn(['twice.json', 'marked.json', 'once.json', 'broken.json', 'script.js', 'gone.json'].map((name) => resolve(root, name)), root)).toEqual([{
         code: 'key-duplicate',
+        file: 'twice.json',
+        keys: ['title', 'x.y'],
         message: "'twice.json' states 2 keys more than once, and only the last value of each is read: 'title', 'x.y'.",
+      }, {
+        code: 'key-duplicate',
+        file: 'marked.json',
+        keys: ['title'],
+        message: "'marked.json' states 1 key more than once, and only the last value of each is read: 'title'.",
       }]);
     } finally {
       await rm(root, { recursive: true, force: true });

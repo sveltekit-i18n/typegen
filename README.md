@@ -118,6 +118,44 @@ typegen({
 
 `name` overrides the export the factory is read from (`extractParamsFactory`).
 
+### `extractSelectors`
+
+Where to find the parser's selector extractor, the optional [selector extraction](https://github.com/sveltekit-i18n/base/blob/master/docs/README.md#message-selector-extraction) of the core's parser contract. With it, each locale's messages are checked for the plural branches that locale needs (`plural-missing` below); without it, nothing is checked and nothing is said. It is read the way `extractParams` is, and takes the same `options`. It is shipped by `sveltekit-i18n` from 3.8, `@sveltekit-i18n/parser-curly` from 3.4, `@sveltekit-i18n/parser-icu` and `@sveltekit-i18n/parser-mf2` from 3.2 and `@sveltekit-i18n/parser-fluent` from 3.1; `@sveltekit-i18n/parser-i18next` ships none.
+
+```javascript
+// sveltekit-i18n re-exports the curly extractor of both kinds
+typegen({
+  config: 'src/lib/i18n.js',
+  extractParams: { from: 'sveltekit-i18n' },
+  extractSelectors: { from: 'sveltekit-i18n' },
+})
+
+// base + a parser of your own
+typegen({
+  config: 'src/lib/i18n.js',
+  extractParams: { from: '@sveltekit-i18n/parser-icu' },
+  extractSelectors: { from: '@sveltekit-i18n/parser-icu' },
+})
+```
+
+A message is checked only where it states a `plural` or an `ordinal` selector, in the reference and in every other locale (unless [`checkLocales`](#checklocales) is off), against the categories `Intl.PluralRules` gives that locale (`one`, `few`, `many` and `other` in Czech). A category is covered by a branch of its name; `other` also by the selector's catch-all, when the format has one that is no category of the locale (MessageFormat 2's `*`). A branch for an exact number covers no category, so a message with a branch for exactly 1 (`=1` in ICU, `1` in Curly) and no `one` is reported, though the count 1 renders from that branch; a `select` is not checked. The schema does not change.
+
+CLDR, which `Intl.PluralRules` reads, gives French, Spanish, Italian, Portuguese and Catalan, among others, a `many` category, which a million falls in, so a message there with only `one` and `other` branches is a `plural-missing`. In Czech, Slovak and Lithuanian `many` is the category of fractions alone, and a message without it is reported too, even where its count is always whole. Where that is meant, turn the check off, or leave those locales' keys out of every check:
+
+```javascript
+typegen({
+  config: 'src/lib/i18n.js',
+  extractSelectors: { from: '@sveltekit-i18n/parser-icu' },
+  diagnostics: {
+    checks: { 'plural-missing': 'off' },
+    // or, for those locales and their regional tags only, and for every other check too:
+    // ignore: ['fr:*', 'fr-*:*', 'es:*', 'es-*:*', 'it:*', 'it-*:*', 'pt:*', 'pt-*:*', 'ca:*', 'ca-*:*'],
+  },
+})
+```
+
+`name` overrides the export the factory is read from (`extractSelectorsFactory`). The option names a parser, so no parser is assumed: one that ships no such export is reported once, as `extractor-unreadable`.
+
 ### `documents`
 
 Where to find the document detectors of the extensions that render structured values, such as a rich-text tree, rather than strings. An extension ships its detector as `documentsFactory` from its main entry; each entry is read the way `extractParams` is, in your app's own graph.
@@ -147,9 +185,33 @@ Where to write, relative to the Vite root. Defaults to `src/i18n-schema.d.ts`. I
 
 ### `checkLocales`
 
-Whether the other locales' loaders run too, so their keys can be compared with the reference locale's. Defaults to `true`. What the comparison finds is a warning — `key-missing`, `key-extra` or `locale-unchecked` below — and the schema is written all the same.
+Whether the other locales' loaders run too, so their keys can be compared with the reference locale's. Defaults to `true`. What the comparison finds is reported as `key-missing`, `key-extra`, `format-mismatch` or `param-mismatch` below, and a locale that could not be compared as `locale-unchecked`; the messages of each locale are also checked on their own (`key-conflict`, `key-collision`, `message-empty`, `plural-missing`). Each is a warning unless [`diagnostics`](#diagnostics) states another level, and the schema is written all the same. With `false`, every one of these checks reads the reference locale alone.
 
 Turn it off when each locale costs a request of its own (a remote loader is then called once per build instead of once per locale), or when a locale is kept partial on purpose behind `fallbackLocale`. Only the reference locale's catalogues are then watched in `vite dev`.
+
+### `diagnostics`
+
+How each check is reported: `'off'`, `'warn'` (the default of every check) or `'error'`.
+
+```javascript
+typegen({
+  config: 'src/lib/i18n.js',
+  diagnostics: {
+    checks: {
+      'key-missing': 'error', // a locale short of a key fails the build
+      'message-empty': 'off', // empty messages are meant
+    },
+    ignore: ['cs:legal.*', '*.draft'],
+    strict: false,
+  },
+})
+```
+
+- **`checks`** states a level per code. Every code of the [table below](#diagnostics-1) but the six that mean the keys could not be derived (`config-unreadable`, `config-export-missing`, `core-too-old`, `reference-locale-missing`, `loader-threw`, `no-keys`) is a check; those six are always errors. A check that is `'off'` is not reported, and where it costs work of its own (`param-mismatch`, `key-collision`, `key-duplicate`, `plural-missing`), that work is not done.
+- **`ignore`** lists the keys no check reports, each as `[<locale>:]<key>`. `*` stands for any run of characters, dots included, in either part; a pattern without a colon names the key in every locale. The text before the first colon is the locale, so a key that holds a colon is written with a locale part (`*:time:short`). The locale is spelled as the diagnostics name it, and it is the locale the finding is about: `cs:shop.*` covers a key `cs` lacks. `key-duplicate`, which names a file rather than a locale, is not covered.
+- **`strict`** reports every warning as an error.
+
+An error fails `vite build`, once the schema is written; a warning never does. A generation that could not derive the keys keeps the previous schema and lets the build finish, as before, unless `strict` is set. `vite dev` only logs, whatever the level. An option the plugin cannot read (an unknown member, code or level) throws as the plugin is created.
 
 ### `enabled`
 
@@ -218,7 +280,9 @@ The same file also carries the placeholder — an empty `interface TranslationSc
 
 ## Diagnostics
 
-A failed generation is reported, never thrown: the artifact is types, and a build that cannot be typed still deploys. The previous artifact stands, so a schema is never replaced by one that is quietly short of the real key set.
+A failed generation is reported, never thrown: the artifact is types, and a build that cannot be typed still deploys. The previous artifact stands, so a schema is never replaced by one that is quietly short of the real key set. Only [`diagnostics`](#diagnostics) makes a build fail: on a check stated as an `'error'`, or on anything below under `strict`.
+
+Each warning of the table is a check `diagnostics.checks` can turn `'off'` or into an `'error'`. They are reported in one order, whatever order the loaders settled in: the findings about no one locale first, then locale by locale, each by code and then by message.
 
 | Code | Meaning | Effect |
 |------|---------|--------|
@@ -241,18 +305,23 @@ A failed generation is reported, never thrown: the artifact is types, and a buil
 | `documents-skipped` | a detector of `documents` was read and the config's `preprocess` is not `'full'` | warning, the schema is written without documents |
 | `key-conflict` | more than one loader of a locale delivers different values for one key (the core keeps one, and warns of it only when both land in one load) | warning, the schema is written |
 | `key-collision` | a locale spells one key twice, as a dotted key (`"a.b"`) and as nested objects (`{ "a": { "b" } }`), seeds of `config.translations` included; read under the default `'full'` and under `'preserveArrays'`, which join keys so | warning, the schema is written |
-| `key-duplicate` | a JSON catalogue a loader imported states a key twice in one object; `JSON.parse` keeps the last value and says nothing (the message names the file, relative to the Vite root) | warning, the schema is written |
-| `message-empty` | a message is an empty string, in the reference or in another locale: it renders nothing, and no fallback locale is read for it | warning, the schema is written |
-| `param-mismatch` | with `extractParams`, a message of another locale takes a parameter the reference's lacks, lacks one it takes, or both type one and to different kinds (the schema follows the reference, so a call it accepts renders the other locale wrong) | warning, the schema is written |
+| `key-duplicate` | a JSON module of the app evaluated while the config and its loaders ran states a key twice in one object; `JSON.parse` keeps the last value and says nothing (the message names the file, relative to the Vite root) | warning, the schema is written |
+| `message-empty` | a message is an empty string, in the reference or in another locale: it renders nothing, and no fallback locale is read for it (an empty text inside a document is not reported) | warning, the schema is written |
+| `param-mismatch` | with `extractParams`, a message of another locale takes a parameter the reference's lacks, lacks one it takes, or, where both type one, leaves out a kind the reference's takes (the schema follows the reference, so a call it accepts renders the other locale wrong); a message empty in either locale and what a document holds are not compared | warning, the schema is written |
 | `extractor-threw` | a message of another locale could not be read for that comparison (once per locale, with how many) | warning, that message's parameters are not compared |
+| `plural-missing` | with `extractSelectors`, a message states a `plural` or an `ordinal` selector without a branch for a category its locale has (the message names each such key, its parameter and the categories) | warning, the schema is written |
+| `extractor-unreadable` | `extractSelectors` did not resolve to a factory that builds an extractor | warning, no plural branches are checked |
+| `extractor-threw` | the selector extractor threw on messages of a locale, or answered with something other than a list of selectors (once per locale, with how many) | warning, those messages' plural branches are not checked |
+| `locale-unchecked` | `Intl.PluralRules` has no rules for a locale whose messages state a plural | warning, that locale's plural branches are not checked |
 
 A loader that never settles is treated as one that threw, after thirty seconds; every locale's loaders run at once, so a generation waits that long at most, and a few seconds more for the requests such a loader left open. A message names the first ten keys it is about. The core swallows a throwing loader to keep a page rendering; this package does not, because a key set silently short of the real one makes the types lie.
 
 ## Limits
 
 - **One reference locale.** Keys present only in another locale are not in the schema; `key-extra` reports them.
-- **Plural forms are not compared.** A message whose plural selector lacks a category the locale needs (`few` in Czech) is not reported: no official parser's extractor names every branch of a plural selector, so the comparison reads parameter names and kinds alone.
-- **`key-duplicate` reads the JSON modules a loader imported**, not a catalogue a loader fetches or reads from disk itself.
+- **Plural branches are checked only through a selector extractor.** Without [`extractSelectors`](#extractselectors), or with a parser that ships none, a message whose plural selector lacks a category the locale needs (`few` in Czech) is not reported. The check reads each locale's own message against that locale's categories, as the runtime the build runs on knows them (`Intl.PluralRules`), and never compares the branches of two locales. `@sveltekit-i18n/parser-i18next` ships none: i18next chooses a plural by the key's suffix (`item_few`), outside the message, so its catalogues are not checked for plural categories.
+- **`key-duplicate` reads every JSON module evaluated while the config and its loaders ran**, whether or not it is a catalogue, but none in `node_modules`, and not a catalogue a loader fetches or reads from disk itself.
+- **`key-conflict` names the place where the values met.** Where one of them is an object or a list, that is its own key, so `ignore` matches `home.menu` there, not `home.menu.*`.
 - **The comparison reads the keys the core holds**, after `preprocess`. Under the default `'full'` an array is one key per item, so an array of another length is reported; under `'preserveArrays'` or `'none'` the comparison is coarser. A locale only seeded through `config.translations` is not compared: seeds are often the same table in every locale.
 - **Documents need `preprocess: 'full'`**, the default. A detector names its leaves as `'full'` joins them; under `'preserveArrays'`, `'none'` or a custom `preprocess`, no document is registered and `documents-skipped` says so.
 - **Documents are told apart by shape.** A detector recognises a value by its structure, so a list that merely looks like a document (a menu of `{ children: [{ text }] }` items) is registered as one; `t` keeps every string inside it all the same. Two formats that are both strings, such as HTML and Markdown, cannot be told apart at all: neither is a document, and both stay keys of the schema.
@@ -268,7 +337,7 @@ A loader that never settles is treated as one that threw, after thirty seconds; 
 
 - [sveltekit-i18n](https://github.com/sveltekit-i18n/lib) – Complete solution, with the Curly Message Format parser included
 - [@sveltekit-i18n/base](https://github.com/sveltekit-i18n/base) – The core this types
-- [Parsers](https://github.com/sveltekit-i18n/parsers) – Curly, ICU, MessageFormat 2, i18next and Fluent, each shipping the extractor this reads
+- [Parsers](https://github.com/sveltekit-i18n/parsers) – Curly, ICU, MessageFormat 2, i18next and Fluent, each shipping the parameter extractor this reads, and all but i18next the selector extractor
 - [Extensions](https://github.com/sveltekit-i18n/extensions) – Official extensions for the `config.extensions` pipe
 - [@sveltekit-i18n/sv](https://github.com/sveltekit-i18n/sv) – The Svelte CLI add-on that sets sveltekit-i18n up in a SvelteKit project (`npx sv add "@sveltekit-i18n"`), this plugin included when you ask for it
 

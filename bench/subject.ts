@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import * as utils from '@sveltekit-i18n/base/utils';
 import { extractParamsFactory } from 'sveltekit-i18n';
 
-import type { DeriveInput, Detector } from '../src/derive.js';
+import type { DeriveInput, Detector, ExtractSelectors } from '../src/derive.js';
 import type { Collection } from '../src/types.js';
 
 import { LIB } from './collect.ts';
@@ -16,6 +16,17 @@ export const { derive } = await import(pathToFileURL(join(LIB, 'derive.js')).hre
 
 /** The extractor `sveltekit-i18n` ships, as an app names it. */
 export const extract = extractParamsFactory({}) as DeriveInput['extract'];
+
+/**
+ * A stand-in selector extractor, as a parser ships one: a `plural` over each
+ * number a message takes, with a branch for every category, so no locale
+ * lacks one. It reads every message it is handed, as a real one does.
+ */
+export const selectors: ExtractSelectors = (message) => (
+  typeof message === 'string'
+    ? [...message.matchAll(/\{\{(\w+):number\}\}/g)].map(([, param]) => ({ param, kind: 'plural', branches: ['zero', 'one', 'two', 'few', 'many', 'other'] }))
+    : []
+);
 
 /**
  * A stand-in detector of `document`'s shape: a list of elements whose
@@ -69,7 +80,7 @@ export const config = (keys: number, shape: Shape, data: Table = table(keys, sha
 };
 
 /** A collection of `config`, as a generation derives it. */
-export const collection = (input: Pick<DeriveInput, 'config' | 'probe' | 'extract' | 'documents'>): Promise<Collection> => derive({
+export const collection = (input: Pick<DeriveInput, 'config' | 'probe' | 'extract' | 'documents' | 'extractSelectors'>): Promise<Collection> => derive({
   sanitizeLocales: utils.sanitizeLocales,
   resolveLoaders: utils.resolveLoaders as DeriveInput['resolveLoaders'],
   matchLocale: utils.matchLocale,

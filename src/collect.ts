@@ -6,6 +6,7 @@ import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import type { Alias, AliasOptions, DevEnvironment, Plugin, ResolvedConfig } from 'vite';
 
 import { collectorSource } from './collector.js';
+import { levelOf } from './diagnostics.js';
 import { duplicatesIn } from './json.js';
 import type { Collection, Options } from './types.js';
 
@@ -230,6 +231,7 @@ export type Collected = { collection: Collection; dependencies: string[]; reache
 
 export const collect = async ({ options, resolved }: CollectInput): Promise<Collected> => {
   const { createLogger, createRunnableDevEnvironment, resolveConfig } = await import('vite');
+  const level = levelOf(options.diagnostics);
 
   const source = collectorSource({
     config: await configId(resolved.root, options.config),
@@ -237,6 +239,9 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
     derive: new URL('./derive.js', import.meta.url).href,
     core: CORE,
     extractParams: options.extractParams,
+    // Not read at all while its one check is off.
+    extractSelectors: level('plural-missing') === 'off' ? undefined : options.extractSelectors,
+    diagnostics: options.diagnostics,
     documents: options.documents,
     referenceLocale: options.referenceLocale,
     checkLocales: options.checkLocales,
@@ -297,7 +302,7 @@ export const collect = async ({ options, resolved }: CollectInput): Promise<Coll
         .filter(({ meta, exports }) => meta && !('externalize' in meta) && exports !== module);
 
       const dependencies = ofApp(evaluated.map(({ file }) => file));
-      const duplicates = await duplicatesIn(dependencies, resolved.root);
+      const duplicates = level('key-duplicate') === 'off' ? [] : await duplicatesIn(dependencies, resolved.root);
       const { collection } = module;
 
       return {
