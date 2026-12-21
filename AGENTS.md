@@ -81,6 +81,7 @@ Issues for this repo live in the `lib` tracker.
 | `src/derive.ts` | runs the loaders, reads the keys back and compares the other locales with the reference; a SEPARATE tsup entry |
 | `src/emit.ts` | pure: `ParamSpec[]` and values in, `.d.ts` text out |
 | `src/write.ts` | `writeIfChanged` |
+| `src/diagnostics.ts` | the codes in report order, which of them are fatal, and the `diagnostics` option: its validation, a check's level, the `ignore` patterns and `grade`, which sorts a report and gives each entry its severity |
 | `src/json.ts` | the keys a JSON module the loaders evaluated states twice (`key-duplicate`) |
 | `src/types.ts` | public types and the diagnostic codes |
 | `tests/specs/index.spec.ts` | `emit` and `derive`, in-process |
@@ -278,28 +279,61 @@ Issues for this repo live in the `lib` tracker.
   is not an optimization: the artifact lands inside the tree the dev server
   watches, and an unconditional write regenerates forever.
 - **A failed generation is reported, never thrown.** The artifact is types; a
-  build that cannot be typed still deploys. An error code keeps the previous
+  build that cannot be typed still deploys. A fatal code (`FATAL`: the key
+  set cannot be trusted) keeps the previous
   artifact rather than writing a key set short of the real one. A write that
   fails is reported as one, never as a config that could not be read.
+- **Only the `diagnostics` option fails a build, and only a build.** Every
+  code that is not fatal is a check with a level, `'warn'` unless
+  `diagnostics.checks` states `'off'` or `'error'`, and `strict` reads each
+  warning as an error. A check at `error` fails `vite build` through
+  `this.error`, after the artifact is written, since the artifact is right
+  and the catalogues are what is wrong; a fatal code fails it only under
+  `strict`. A dev server logs and never fails. A level is read where the work
+  is: `derive` and `collect` skip what an `'off'` check would compute, and
+  `derive` drops the keys `ignore` names before a finding is counted, so a
+  message never names a key it was told to leave out. `grade` then sorts the
+  report (locale, code, message) and states each severity, so two runs over
+  one catalogue print the same lines whatever order the loaders settled in.
+  The option is validated as the plugin is created and a misstated one
+  throws: a gate that read a mistyped level as a warning would pass what it
+  was set up to stop.
 - **The extractor's output is read at the boundary.** It is the app's parser:
   a parameter list whose entry has no string `name`, or a `when` other than a
   list of string `param` and `branch` pairs, costs that key its payload as a
   throw would (`extractor-threw`). A `kind` the table lacks, a prototype name
   included, reads as `unknown`. A key, a name or a namespace is written with
   its line terminators escaped.
-- **The catalogues are checked as the core reads them, and only warned of.**
+- **The catalogues are checked as the core reads them, and only warned of by default.**
   `derive` reports two loaders of a locale that deliver different values for
   one key (`key-conflict`, from its own copy of the core's merge), a key
   spelled dotted and nested where the core joins keys (`key-collision`,
   under `'full'` and `'preserveArrays'`, the seeds merged under the batch),
-  an empty message (`message-empty`) and, with an extractor, a message of
-  another locale whose parameters differ from the reference's by name or by
-  a kind both narrow (`param-mismatch`; one it cannot read is that locale's
-  `extractor-threw`). `collect` reads back the `.json` files among what the
+  an empty message (`message-empty`, but for an empty text inside a document)
+  and, with an extractor, a message of another locale whose parameters differ
+  from the reference's by name, or by a kind the reference's takes and its own
+  does not, where both narrow (`param-mismatch`; one it cannot read is that locale's
+  `extractor-threw`; a message empty in either locale and what a document holds
+  are not compared). `collect` reads back the `.json` files among what the
   loaders evaluated and reports a key one states twice (`key-duplicate`),
   which `JSON.parse` drops without a trace. None of them changes the
-  artifact. Plural categories are not checked: no extractor names every
-  branch of a selector, and that is a change of base's `ParamSpec` contract.
+  artifact.
+- **Plural branches are checked through the parser's selector extractor,
+  never by a parser this package knows.** `extractSelectors` names the
+  factory (base's optional `Parser.ExtractSelectors`), loaded as
+  `extractParams` is; without the option nothing is checked and nothing said,
+  and an export that is not there is one `extractor-unreadable`. `derive`
+  types its output structurally and reads it at the boundary, as the
+  parameter extractor's: no type is imported from the core, whose 3.0 line
+  the peer range still takes. Each locale's own message is held against
+  `Intl.PluralRules(locale, { type }).resolvedOptions().pluralCategories`,
+  for a `plural` and an `ordinal` the extractor's `kinds` names (all, when it
+  states none), by the contract's rule: a category is covered by a branch of
+  its name, `other` also by a `fallback` that is no category of the locale,
+  and an exact-number branch covers none. A `select` is never checked. A
+  locale `Intl` has no rules for is `locale-unchecked`, told by a
+  `supportedLocalesOf` that is empty, since the constructor falls back to
+  the default locale's rules.
 - **Documents are added, never subtracted.** `documents` names detectors
   (`Extension.Documents`, base 3.5) loaded as `extractParams` is. `derive`
   walks the RAW values of each locale, the seeds merged under the batch, and
@@ -406,7 +440,8 @@ release commit.
   tree's `src` with esbuild into `bench/out/lib/<side>`, dependencies left
   external, so `emit`, which the package does not export, is measured too, and
   a difference between the sides is the source's.
-- **Counts:** the calls a generation makes, a document detector's included,
+- **Counts:** the calls a generation makes, a document detector's and a
+  selector extractor's included,
   the config loads of a build's generation, and what the artifact costs the
   checker of an app calling `t` with it registered, read off the installed
   `sveltekit-i18n`. The artifact is checked as a source file, so its own
@@ -417,7 +452,8 @@ release commit.
 - **Times:** `derive` and `emit` in process, against a stand-in of the core
   (base's `toDotNotation` behind `addTranslations`), since the core's rune
   modules need a compiler, `derive` also with a stand-in detector over
-  namespaces one in four of whose messages is a document; a build's
+  namespaces one in four of whose messages is a document, and with a
+  stand-in selector extractor that reports a plural per number; a build's
   generation, the plugin's own `buildStart`, each in a process of its own, on
   an empty pre-bundle cache and on the one an earlier generation left; a dev
   regeneration after a catalogue change, on a server in middleware mode, which waits for a key each

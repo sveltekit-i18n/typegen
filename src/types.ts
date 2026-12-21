@@ -22,7 +22,12 @@ export namespace Diagnostic {
    * loaders of one locale that deliver one key, a key spelled both dotted and
    * nested, a key a JSON catalogue states twice, a message that is an empty
    * string, and a message whose parameters in another locale differ from the
-   * reference's.
+   * reference's. `plural-missing` is one more, read through the parser's
+   * selector extractor: a plural or ordinal selector of a locale's message
+   * without a branch for a category that locale has.
+   *
+   * The six codes of `Fatal` are always errors. Every other code is a check:
+   * a warning unless `Options.Diagnostics` states its level.
    */
   export type Code =
     | 'config-unreadable'
@@ -44,7 +49,23 @@ export namespace Diagnostic {
     | 'key-collision'
     | 'key-duplicate'
     | 'message-empty'
-    | 'param-mismatch';
+    | 'param-mismatch'
+    | 'plural-missing';
+
+  /** The codes that keep the previous artifact: the key set cannot be trusted. */
+  export type Fatal =
+    | 'config-unreadable'
+    | 'config-export-missing'
+    | 'core-too-old'
+    | 'reference-locale-missing'
+    | 'loader-threw'
+    | 'no-keys';
+
+  /** A code whose level `Options.Diagnostics` sets. */
+  export type Check = Exclude<Code, Fatal>;
+
+  /** What a check does with what it finds: nothing, a warning or an error. */
+  export type Level = 'off' | 'warn' | 'error';
 
   export type Severity = 'error' | 'warning';
 
@@ -52,6 +73,12 @@ export namespace Diagnostic {
     code: Code;
     message: string;
     cause?: unknown;
+    /** The locale it was found in, where it concerns one. */
+    locale?: string;
+    /** Every key it names, sorted; the message lists the first ten. */
+    keys?: readonly string[];
+    /** The file it was found in, relative to the Vite root, where it concerns one. */
+    file?: string;
   };
 }
 
@@ -87,6 +114,13 @@ export namespace Options {
      */
     extractParams?: ExtractParams;
     /**
+     * Where to find the parser's build-time selector extractor, so the plural
+     * and ordinal selectors of each locale's messages are checked for the
+     * categories that locale has (`plural-missing`). Without one nothing is
+     * checked, and nothing is said of it.
+     */
+    extractSelectors?: ExtractSelectors;
+    /**
      * Where to find the document detectors of the extensions that render
      * structured values, such as a rich-text tree. A key whose value one of
      * them recognises is registered as a document as well, with the merged
@@ -103,6 +137,8 @@ export namespace Options {
      * locale kept partial on purpose behind `fallbackLocale`.
      */
     checkLocales?: boolean;
+    /** How each check is graded, and what it leaves out. */
+    diagnostics?: Diagnostics;
     /** Turns generation off without removing the plugin. Defaults to `true`. */
     enabled?: boolean;
   };
@@ -125,6 +161,39 @@ export namespace Options {
      * extractor.
      */
     options?: unknown;
+  };
+
+  /**
+   * A module specifier resolved in the APP's graph, as `extractParams` is, of
+   * the parser's selector extractor factory: an optional export, which a
+   * parser whose messages state no selector does not ship.
+   */
+  export type ExtractSelectors = {
+    /** The module the factory is imported from, e.g. `@sveltekit-i18n/parser-icu`. */
+    from: string;
+    /** The export the factory is read from. Defaults to `extractSelectorsFactory`. */
+    name?: string;
+    /** The options the factory is called with, the parser's own. They cross into the app's graph as JSON. */
+    options?: unknown;
+  };
+
+  export type Diagnostics = {
+    /**
+     * The level of each check: `'off'` runs and reports nothing, `'warn'`
+     * (the default of every check) reports a warning, `'error'` an error. An
+     * error fails `vite build`; a dev server only logs it.
+     */
+    checks?: { readonly [code in Diagnostic.Check]?: Diagnostic.Level };
+    /**
+     * The keys no check reports, as patterns: `[<locale>:]<key>`, where `*`
+     * stands for any run of characters, dots included. Without a locale the
+     * pattern holds in every locale: `'legacy.*'`, `'cs:legacy.*'`, `'cs:*'`,
+     * `'*.title'`. The text before the first colon is the locale, so a key
+     * that holds a colon is written after one (`'*:a:b'`).
+     */
+    ignore?: readonly string[];
+    /** Whether every warning is an error. Defaults to `false`. */
+    strict?: boolean;
   };
 
   /**

@@ -5,6 +5,7 @@ import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
 
 import { collect } from './collect.js';
 import type { Collected } from './collect.js';
+import { FATAL, grade, misstated } from './diagnostics.js';
 import { emit, placeholder } from './emit.js';
 import type { Collection, Diagnostic, Options } from './types.js';
 import { writeIfChanged } from './write.js';
@@ -12,19 +13,6 @@ import { writeIfChanged } from './write.js';
 const NAME = 'sveltekit-i18n-typegen';
 
 const DEFAULT_OUT_FILE = 'src/i18n-schema.d.ts';
-
-// The codes that mean the key set cannot be trusted. Only the two extractor
-// codes degrade — a payload stays unchecked, which is the keys-only mode this
-// package ships anyway. An empty key set is not a degradation: it reads as an
-// app with no translations, and writing it would erase a working schema.
-const ERRORS = new Set<Diagnostic.Code>([
-  'config-unreadable',
-  'config-export-missing',
-  'core-too-old',
-  'reference-locale-missing',
-  'loader-threw',
-  'no-keys',
-]);
 
 const absolute = (root: string, path: string): string => (isAbsolute(path) ? path : resolvePath(root, path));
 
@@ -87,14 +75,25 @@ type Generated = { dependencies: string[]; failed: boolean };
 
 type Report = (severity: Diagnostic.Severity, message: string, cause?: unknown, traced?: boolean) => void;
 
-const report = (collection: Collection, log: Report): boolean => {
-  const failed = collection.diagnostics.some(({ code }) => ERRORS.has(code));
+// What fails a build: a check at `error`, and under `strict` a generation
+// that could not be trusted too, which otherwise only keeps the previous
+// artifact.
+const fails = (code: Diagnostic.Code, severity: Diagnostic.Severity, strict: boolean): boolean => severity === 'error' && (strict || !FATAL.has(code));
 
-  collection.diagnostics.forEach(({ code, message, cause }) => {
-    log(ERRORS.has(code) ? 'error' : 'warning', `${message} [${code}]`, cause, code !== 'loader-skipped');
+const UNREADABLE = 'config-unreadable';
+
+/** Whether the key set can be trusted, and the messages that fail a build. */
+const report = (collection: Collection, log: Report, options?: Options.Diagnostics): { trusted: boolean; failing: string[] } => {
+  const graded = grade(collection.diagnostics, options);
+
+  graded.forEach(({ code, severity, message, cause }) => {
+    log(severity, `${message} [${code}]`, cause, code !== 'loader-skipped');
   });
 
-  return !failed;
+  return {
+    trusted: !graded.some(({ code }) => FATAL.has(code)),
+    failing: graded.filter(({ code, severity }) => fails(code, severity, options?.strict === true)).map(({ code, message }) => `${message} [${code}]`),
+  };
 };
 
 /**
@@ -106,6 +105,10 @@ const report = (collection: Collection, log: Report): boolean => {
  * the keys are read back off the core the app itself would build.
  */
 export const typegen = (options: Options.T): Plugin => {
+  const invalid = misstated((options as { diagnostics?: unknown } | undefined)?.diagnostics);
+
+  if (invalid) throw new TypeError(`[${NAME}] ${invalid}`);
+
   const settings = {
     configExport: 'config',
     outFile: DEFAULT_OUT_FILE,
@@ -144,46 +147,59 @@ export const typegen = (options: Options.T): Plugin => {
   // generation reached and whether it failed, unless it never got as far as
   // the app, and hears it before the artifact is written: whoever watches
   // those files has them watched by the time the artifact tells a change.
-  const generate = async (log: Report, live = (): boolean => true, reached?: (generated: Generated) => void): Promise<void> => {
+  // Resolves to the messages that fail a build, which a dev server only logs.
+  const generate = async (log: Report, live = (): boolean => true, reached?: (generated: Generated) => void): Promise<string[]> => {
+    const unreadable = (cause: unknown): string[] => {
+      const message = `Could not read '${settings.config}'. [${UNREADABLE}]`;
+
+      log('error', message, cause);
+
+      return fails(UNREADABLE, 'error', settings.diagnostics?.strict === true) ? [message] : [];
+    };
+
     // Written before anything else. An empty interface degrades to plain
     // `string` keys, so a project compiles both before the first generation
     // and after a failed one; without it a cold clone cannot even typecheck.
-    if (!await exists(outFile) && !(live() && await write(placeholder(), log))) return;
+    if (!await exists(outFile) && !(live() && await write(placeholder(), log))) return [];
 
     let collected: Collected;
 
     try {
       collected = await collect({ options: settings, resolved });
     } catch (cause) {
-      if (live()) log('error', `Could not read '${settings.config}'. [config-unreadable]`, cause);
-
-      return;
+      return live() ? unreadable(cause) : [];
     }
 
-    if (!live()) return;
+    if (!live()) return [];
 
     // A generation that failed answers to everything it loaded: a catalogue
     // a loader could not transform is not among what it evaluated.
     if ('cause' in collected) {
-      log('error', `Could not read '${settings.config}'. [config-unreadable]`, collected.cause);
+      const failing = unreadable(collected.cause);
+
       reached?.({ dependencies: collected.reached, failed: true });
 
-      return;
+      return failing;
     }
 
     // A key set short of the real one is worse than none: the types would
     // claim a key exists, or hide one that does, and the runtime would
-    // disagree. On an error the previous artifact stands.
-    if (!report(collected.collection, log)) {
+    // disagree. On such an error the previous artifact stands; a check at
+    // `error` leaves the key set as it is, and the artifact is written.
+    const { trusted, failing } = report(collected.collection, log, settings.diagnostics);
+
+    if (!trusted) {
       reached?.({ dependencies: collected.reached, failed: true });
 
-      return;
+      return failing;
     }
 
     const { entries, referenceLocale, skipped, documents } = collected.collection;
 
     reached?.({ dependencies: collected.dependencies, failed: false });
     await write(emit(entries, referenceLocale, skipped, documents).contents, log);
+
+    return failing;
   };
 
   return {
@@ -207,13 +223,17 @@ export const typegen = (options: Options.T): Plugin => {
         building.add(outFile);
         claimed = true;
 
-        // Reported, never thrown. The artifact is types: a build that cannot be
-        // typed still deploys, and the placeholder keeps the project compiling.
-        // Making a deploy hinge on a loader that blinked would be the worse
-        // trade, and a CI freshness gate is the right place for strictness.
-        await generate((_severity, message, cause, traced = true) => {
+        // A generation that could not run is reported, never thrown. The
+        // artifact is types: a build that cannot be typed still deploys, and
+        // the placeholder keeps the project compiling. Making a deploy hinge
+        // on a loader that blinked would be the worse trade, unless the app
+        // asks for it: a check it grades an error fails the build, and under
+        // `strict` everything reported does.
+        const failing = await generate((_severity, message, cause, traced = true) => {
           this.warn(cause === undefined ? message : `${message}\n${explain(cause, traced)}`);
         });
+
+        if (failing.length) this.error(`${failing.length === 1 ? 'An error' : `${failing.length} errors`} in the translations:\n${failing.join('\n')}`);
       },
     },
 

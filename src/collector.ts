@@ -13,41 +13,50 @@ export type CollectorInput = {
   /** The id the core the config runs on is served under. */
   core: string;
   extractParams?: Options.ExtractParams;
+  extractSelectors?: Options.ExtractSelectors;
+  diagnostics?: Options.Diagnostics;
   documents?: readonly Options.Documents[];
   referenceLocale?: string;
   checkLocales?: boolean;
 };
 
 const EXTRACTOR_NAME = 'extractParamsFactory';
+const SELECTORS_NAME = 'extractSelectorsFactory';
 const DETECTOR_NAME = 'documentsFactory';
 
 /**
- * The extractor, built the way the app builds its parser.
+ * An extractor, of the parameters or of the selectors, built the way the app
+ * builds its parser.
  *
  * It is imported dynamically so that a specifier that does not resolve, or a
- * module that does not carry the export, degrades to keys-only rather than
- * taking the whole collection down with it.
+ * module that does not carry the export, degrades to keys-only, or to plural
+ * branches nobody checks, rather than taking the whole collection down with
+ * it.
  */
-const extractor = (options?: Options.ExtractParams): string[] => {
-  if (!options) return ['const extract = null;', 'const extractorFailure = null;'];
+const extractor = (options: Options.ExtractParams | Options.ExtractSelectors | undefined, variable: string, failure: string, defaultName: string): string[] => {
+  if (!options) return [`const ${variable} = null;`, `const ${failure} = null;`];
 
-  const { from, name = EXTRACTOR_NAME } = options;
+  const { from, name = defaultName } = options;
 
   return [
-    'let extract = null;',
-    'let extractorFailure = null;',
+    `let ${variable} = null;`,
+    `let ${failure} = null;`,
     '',
     'try {',
-    `  const extractorModule = await import(${literal(from)});`,
-    `  const factory = extractorModule[${literal(name)}];`,
+    `  const factory = (await import(${literal(from)}))[${literal(name)}];`,
     '',
     "  if (typeof factory !== 'function') {",
-    `    extractorFailure = { message: ${literal(`'${from}' has no '${name}' export.`)} };`,
+    `    ${failure} = { message: ${literal(`'${from}' has no '${name}' export.`)} };`,
     '  } else {',
-    `    extract = factory(${literal(options.options)});`,
+    `    ${variable} = factory(${literal(options.options)});`,
+    '',
+    `    if (typeof ${variable} !== 'function') {`,
+    `      ${variable} = null;`,
+    `      ${failure} = { message: ${literal(`The '${name}' of '${from}' built no extractor.`)} };`,
+    '    }',
     '  }',
     '} catch (cause) {',
-    `  extractorFailure = { message: ${literal(`'${from}' could not be read.`)}, cause };`,
+    `  ${failure} = { message: ${literal(`'${from}' could not be read.`)}, cause };`,
     '}',
   ];
 };
@@ -102,14 +111,15 @@ const detectors = (options: readonly Options.Documents[] = []): string[] => [
  * carries no runes and no bare imports of its own, so the runner hands it
  * straight to the host runtime.
  */
-export const collectorSource = ({ config, configExport, derive, core, extractParams, documents, referenceLocale, checkLocales }: CollectorInput): string => [
+export const collectorSource = ({ config, configExport, derive, core, extractParams, extractSelectors, diagnostics, documents, referenceLocale, checkLocales }: CollectorInput): string => [
   `import * as configModule from ${literal(config)};`,
   `import { derive } from ${literal(derive)};`,
   '',
   // Imported once the config has evaluated, so the core it names is the one
   // the config's own imports reached.
   `const { I18n, utils: coreUtils, location: coreLocation } = await import(${literal(core)});`,
-  ...extractor(extractParams),
+  ...extractor(extractParams, 'extract', 'extractorFailure', EXTRACTOR_NAME),
+  ...extractor(extractSelectors, 'extractSelectors', 'selectorsFailure', SELECTORS_NAME),
   ...detectors(documents),
   '',
   `const config = configModule[${literal(configExport)}];`,
@@ -139,6 +149,9 @@ export const collectorSource = ({ config, configExport, derive, core, extractPar
   `  checkLocales: ${literal(checkLocales)},`,
   '  extract,',
   '  extractorFailure,',
+  '  extractSelectors,',
+  '  selectorsFailure,',
+  `  diagnostics: ${literal(diagnostics)},`,
   '  documents,',
   '  documentsFailures,',
   `  referenceLocale: ${literal(referenceLocale)},`,

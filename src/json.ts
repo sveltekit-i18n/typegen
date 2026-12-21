@@ -74,7 +74,8 @@ export const duplicateKeys = (text: string): string[] => {
 export const duplicatesIn = async (files: readonly string[], root: string): Promise<Diagnostic.T[]> => {
   const read = await Promise.all(files.filter((file) => file.endsWith('.json')).map(async (file) => {
     try {
-      const text = await readFile(file, 'utf8');
+      // Vite drops a byte order mark, which `JSON.parse` rejects.
+      const text = (await readFile(file, 'utf8')).replace(/^\uFEFF/, '');
 
       JSON.parse(text);
 
@@ -84,8 +85,10 @@ export const duplicatesIn = async (files: readonly string[], root: string): Prom
     }
   }));
 
-  return read.filter(({ keys }) => keys.length).map(({ file, keys }) => ({
+  return read.filter(({ keys }) => keys.length).map(({ file, keys }) => ({ file: relative(root, file).split(sep).join('/'), keys })).map(({ file, keys }) => ({
     code: 'key-duplicate',
-    message: `'${relative(root, file).split(sep).join('/')}' states ${keys.length === 1 ? '1 key' : `${keys.length} keys`} more than once, and only the last value of each is read: ${keys.slice(0, 10).map((key) => `'${key}'`).join(', ')}${keys.length > 10 ? ` and ${keys.length - 10} more` : ''}.`,
+    file,
+    keys,
+    message: `'${file}' states ${keys.length === 1 ? '1 key' : `${keys.length} keys`} more than once, and only the last value of each is read: ${keys.slice(0, 10).map((key) => `'${key}'`).join(', ')}${keys.length > 10 ? ` and ${keys.length - 10} more` : ''}.`,
   }));
 };

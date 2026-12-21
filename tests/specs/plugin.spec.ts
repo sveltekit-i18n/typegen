@@ -630,6 +630,88 @@ describe('a build that cannot derive the keys', () => {
   });
 });
 
+describe('the diagnostics option', () => {
+  const PLURALS = { config: 'src/lib/plurals.js', extractSelectors: { from: '#lib/selectors.js' } };
+  const GAP = "1 message of 'cs' states a plural without a branch for every category 'cs' has, so such a count renders through the selector's catch-all or the format's own fallback unless a branch states its exact number: 'shop.items' (count: few, many). [plural-missing]";
+
+  // A build that fails rejects with what it printed.
+  const failed = (options: Record<string, unknown>): Promise<string> => build(options).then(
+    () => { throw new Error('The build did not fail.'); },
+    ({ stdout, stderr }: { stdout: string; stderr: string }) => `${stdout}\n${stderr}`,
+  );
+
+  it('checks the plural branches through the selector extractor the app names, and only warns', async () => {
+    const output = await build(PLURALS);
+
+    expect(output).toContain(GAP);
+    expect(output).not.toContain("of 'en' states a plural");
+    expect(await artifact()).toContain("'shop.items': any;");
+  });
+
+  it('checks no plural branches without a selector extractor, and says nothing of it', async () => {
+    const output = await build({ config: 'src/lib/plurals.js' });
+
+    expect(output).not.toContain('[plural-missing]');
+    expect(output).not.toContain('[extractor-unreadable]');
+  });
+
+  it('reports a selector extractor it cannot read', async () => {
+    const output = await build({ config: 'src/lib/plurals.js', extractSelectors: { from: '#lib/selectors.js', name: 'nope' } });
+
+    expect(output).toContain("'#lib/selectors.js' has no 'nope' export. Plural branches stay unchecked. [extractor-unreadable]");
+  });
+
+  it('fails the build on a check stated as an error, once the artifact is written', async () => {
+    const output = await failed({ ...PLURALS, diagnostics: { checks: { 'plural-missing': 'error' } } });
+
+    expect(output).toContain('An error in the translations:');
+    expect(output).toContain(GAP);
+    expect(await artifact()).toContain("'shop.items': any;");
+  });
+
+  it('fails the build on a warning under `strict`', async () => {
+    const output = await failed({ ...PLURALS, diagnostics: { strict: true } });
+
+    expect(output).toContain(GAP);
+  });
+
+  it('leaves out what `ignore` names, and a check that is off', async () => {
+    const ignored = await build({ ...PLURALS, diagnostics: { strict: true, ignore: ['cs:shop.*'] } });
+    const off = await build({ ...PLURALS, diagnostics: { strict: true, checks: { 'plural-missing': 'off' } } });
+
+    expect(ignored).not.toContain('[plural-missing]');
+    expect(off).not.toContain('[plural-missing]');
+  });
+
+  it('fails the build on keys it could not derive only under `strict`', async () => {
+    const output = await failed({ configExport: 'throwing', diagnostics: { strict: true } });
+
+    expect(output).toContain('[loader-threw]');
+  });
+
+  it('refuses an option it cannot read', async () => {
+    const output = await failed({ diagnostics: { checks: { 'key-missing': 'fatal' } } });
+
+    expect(output).toContain('[sveltekit-i18n-typegen]');
+    expect(output).toContain("'key-missing'");
+    expect(await missing()).toBe(true);
+  });
+
+  it('only logs an error under a dev server, and keeps serving', async () => {
+    const server = await serve({ ...PLURALS, diagnostics: { strict: true } });
+
+    try {
+      await settle(async () => server.output().includes('[plural-missing]'));
+      await settle(async () => (await artifact().catch(() => '')).includes("'shop.items': any;"));
+
+      expect(server.output()).toContain(GAP);
+      expect(server.output()).not.toContain('An error in the translations');
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe('a dev server', () => {
   it.skipIf(KIT_MAJOR < 3)('reads the generated files under the `outDir` SvelteKit is passed inline', async () => {
     const outDir = resolve(APP, '.svelte-kit/elsewhere');

@@ -7,12 +7,13 @@ import type { DeriveInput } from '../src/derive.js';
 
 import { LIB, record } from './collect.ts';
 import { key, LOCALES, of, SHAPES, SIZES, withDocuments, type Shape } from './data.ts';
-import { collection, config, detector, emit, extract, probe } from './subject.ts';
+import { collection, config, detector, emit, extract, probe, selectors } from './subject.ts';
 
 const KEYS = 10_000;
 
 // What a generation calls, counted: each loader once, the extractor once per
-// key of the reference locale, and the core once per locale.
+// key of each locale, the reference's for its payload and every other's for
+// the parameters it compares, and the core once per locale.
 {
   const input = config(KEYS, 'namespaces');
   const calls = { loader: 0, addTranslations: 0, extract: 0 };
@@ -43,6 +44,22 @@ const KEYS = 10_000;
   });
 
   if (calls) record(`detector calls, a generation (${of(KEYS, 'namespaces')}, one in four a document, ${LOCALES.length} locales)`, 'count', '', calls);
+}
+
+// A selector extractor is asked once per message of each locale, the
+// reference's included. A tree that reads no `extractSelectors` asks none, and
+// has no such row.
+{
+  let calls = 0;
+
+  await collection({
+    config: config(KEYS, 'namespaces'),
+    probe: probe(),
+    extract,
+    extractSelectors: (...args) => { calls++; return selectors(...args); },
+  });
+
+  if (calls) record(`selector extractor calls, a generation (${of(KEYS, 'namespaces')}, ${LOCALES.length} locales)`, 'count', '', calls);
 }
 
 const artifacts = new Map<Shape, string>();

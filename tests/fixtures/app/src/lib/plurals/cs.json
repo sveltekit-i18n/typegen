@@ -1,0 +1,4 @@
+{
+  "title": "Obchod",
+  "items": "{{count:plural; one:položka; other:položek;}}"
+}
