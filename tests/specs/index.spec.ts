@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 
+import type { Parser } from '@sveltekit-i18n/base';
 import { matchLocale, resolveLoaders, toDotNotation } from '@sveltekit-i18n/base/utils';
 import { build } from 'vite';
 import type { Plugin } from 'vite';
@@ -12,7 +13,7 @@ import { collect } from '../../src/collect.js';
 import type { Collected } from '../../src/collect.js';
 
 import { derive as deriveWith } from '../../src/derive.js';
-import type { DeriveInput } from '../../src/derive.js';
+import type { DeriveInput, ExtractSelectors } from '../../src/derive.js';
 import { grade, ignoring, levelOf, misstated } from '../../src/diagnostics.js';
 import { emit, placeholder } from '../../src/emit.js';
 import { duplicateKeys, duplicatesIn } from '../../src/json.js';
@@ -1449,6 +1450,19 @@ describe('derive', () => {
         config: { initLocale: Object.keys(catalogues)[0], loaders: Object.keys(catalogues).map((locale) => ({ namespace: 'shop', locale, loader: loader(catalogues[locale]) })) },
         diagnostics: { checks: { 'key-missing': 'off', 'key-extra': 'off' } },
         ...input,
+      });
+
+      it('takes an extractor as the core types it', async () => {
+        // Typed by the core's contract, which `derive` reads structurally.
+        const typed: Parser.ExtractSelectors = Object.assign(
+          (): readonly Parser.Selector[] => [{ param: 'n', kind: 'plural', branches: ['one', '*'], fallback: '*' }],
+          { kinds: ['plural'] as const },
+        );
+        const extractSelectors: ExtractSelectors = typed;
+
+        expect(of(await check({ cs: { items: 'x' } }, { extractSelectors }), 'plural-missing')).toEqual([
+          "1 message of 'cs' states a plural without a branch for every category 'cs' has, so such a count renders through the selector's catch-all or the format's own fallback unless a branch states its exact number: 'shop.items' (n: few, many).",
+        ]);
       });
 
       it('reports a category of the locale no branch covers, in each locale by its own rules', async () => {
