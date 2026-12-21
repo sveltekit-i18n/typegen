@@ -17,6 +17,19 @@ const fixtures = {
   never: served('virtual:never', () => new Promise(() => {})),
   // A plugin that refuses to start under `vite dev`.
   refuse: { name: 'refuse', apply: 'serve', options: () => { throw new Error('Refused while serving.'); } },
+  // A plugin that names the watcher its server runs on.
+  watcher: { name: 'watcher', configureServer: (server) => { console.log(`Watcher: ${server.watcher.constructor.name}.`); } },
+  // A plugin whose server never finishes starting, with nothing left to wait on.
+  stuckStart: { name: 'stuck-start', configureServer: () => new Promise(() => {}) },
+  // A plugin whose server never finishes starting, and that throws meanwhile.
+  strayStart: {
+    name: 'stray-start',
+    configureServer: () => {
+      setTimeout(() => { throw new Error('Thrown while starting.'); });
+
+      return new Promise(() => {});
+    },
+  },
 };
 
 // The plugin where an app puts it: in the config file, which SvelteKit 2 loads

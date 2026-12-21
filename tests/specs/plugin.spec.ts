@@ -27,6 +27,9 @@ const CONFIG = { root: APP, config: 'src/lib/i18n.js' };
 const CLASSIC = resolve(HERE, '../fixtures/classic');
 const KIT_MAJOR = Number(JSON.parse(readFileSync(createRequire(import.meta.url).resolve('@sveltejs/kit/package.json'), 'utf8')).version.split('.')[0]);
 
+// A plain Vite app whose config states a `root` other than its own directory.
+const ROOTED = resolve(HERE, '../fixtures/rooted');
+
 const LINKED = resolve(HERE, '../fixtures/linked');
 const MODULES = resolve(APP, 'node_modules');
 const CATALOGUE_PACKAGE = resolve(HERE, '../fixtures/catalogue');
@@ -709,6 +712,351 @@ describe('the diagnostics option', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+const CLI = resolve(HERE, '../../dist/cli.js');
+
+/**
+ * The shipped command line over the fixture app, entered as its own scripts
+ * enter it, with the plugin's options in its config file. A `late` reader
+ * starts reading the stream it names after five seconds, or once the process has
+ * exited, as a busy reader at the other end of a pipe does.
+ */
+const command = (args: string[], options: Record<string, unknown> = {}, env: Record<string, string> = {}, late?: 'stdout' | 'stderr', cwd: string = APP): Promise<{ code: number | null; output: string; stdout: string }> => {
+  const { NODE_ENV: _, ...inherited } = process.env;
+  const child = spawn(process.execPath, [CLI, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...inherited, TYPEGEN_OPTIONS: JSON.stringify({ ...CONFIG, ...options }), ...env } });
+  let output = '';
+  let stdout = '';
+
+  child.stdout.on('data', (chunk: Buffer) => {
+    output += chunk.toString();
+    stdout += chunk.toString();
+  });
+  child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+
+  if (late) {
+    child[late].pause();
+
+    const resume = (): void => {
+      clearTimeout(busy);
+      child[late].resume();
+    };
+    const busy = setTimeout(resume, 5_000);
+
+    child.on('exit', resume);
+  }
+
+  return new Promise((done) => { child.on('close', (code) => done({ code, output, stdout })); });
+};
+
+const TYPEGEN_CONFIG = ['--config', 'vite.typegen.config.js'];
+
+describe('the command line', () => {
+  it('generates the artifact without a build', async () => {
+    const { code, output } = await command(['generate', ...TYPEGEN_CONFIG], { extractParams: CURLY });
+
+    expect(output).toContain("'src/i18n-schema.d.ts' is written.");
+    expect(code).toBe(0);
+
+    const contents = await artifact();
+
+    expect(contents).toContain("'home.title': never;");
+    expect(contents).toContain('count: number;');
+  });
+
+  it('reads a config that imports the modules SvelteKit generates, with nothing a dev server left', async () => {
+    await rm(GENERATED_DEV, { recursive: true, force: true });
+
+    const { code, output } = await command(['generate', ...TYPEGEN_CONFIG], { config: 'src/lib/generated.js' });
+
+    expect(output).not.toContain('[config-unreadable]');
+    expect(code).toBe(0);
+    expect(await artifact()).toContain("'generated.asset': any;");
+  });
+
+  it('serves the app from the root its Vite config states', async () => {
+    const written = resolve(ROOTED, 'web/src/i18n-schema.d.ts');
+
+    try {
+      const { code, output } = await command(['generate'], {}, {}, undefined, ROOTED);
+
+      expect(output).toContain("'src/i18n-schema.d.ts' is written.");
+      expect(code).toBe(0);
+      expect(await readFile(written, 'utf8')).toContain("'home.title': any;");
+      expect(await command(['check'], {}, {}, undefined, ROOTED)).toMatchObject({ code: 0 });
+    } finally {
+      await rm(written, { force: true });
+      await rm(resolve(ROOTED, 'src'), { recursive: true, force: true });
+    }
+  });
+
+  it('checks a written artifact against the catalogues', async () => {
+    expect(await command(['check', ...TYPEGEN_CONFIG])).toMatchObject({ code: 1, output: expect.stringContaining("'src/i18n-schema.d.ts' is missing") });
+
+    await command(['generate', ...TYPEGEN_CONFIG]);
+    const written = await artifact();
+
+    expect(await command(['check', ...TYPEGEN_CONFIG])).toMatchObject({ code: 0, output: expect.stringContaining("'src/i18n-schema.d.ts' is up to date.") });
+
+    // As a checkout with `core.autocrlf` leaves it.
+    await writeFile(ARTIFACT, written.replace(/\n/g, '\r\n'));
+
+    expect(await command(['check', ...TYPEGEN_CONFIG])).toMatchObject({ code: 0, output: expect.stringContaining("'src/i18n-schema.d.ts' is up to date.") });
+
+    await writeFile(ARTIFACT, written.replace("'home.title'", "'home.renamed'"));
+
+    expect(await command(['check', ...TYPEGEN_CONFIG])).toMatchObject({ code: 1, output: expect.stringContaining("'src/i18n-schema.d.ts' is stale") });
+    // A check writes nothing.
+    expect(await artifact()).toContain("'home.renamed'");
+  });
+
+  it('watches no file of the app, whatever a framework states of the watcher', async () => {
+    const { code, output } = await command(['generate', ...TYPEGEN_CONFIG], {}, { TYPEGEN_FIXTURE: 'watcher' });
+
+    expect(output).toContain('Watcher: ');
+    expect(output).not.toContain('Watcher: FSWatcher.');
+    expect(code).toBe(0);
+  });
+
+  it('reports a loader whose module never loads', async () => {
+    const { code, stdout } = await command(['check', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/never.js' }, { TYPEGEN_FIXTURE: 'never' });
+
+    expect(JSON.parse(stdout)).toMatchObject({ exitCode: 2, artifacts: [{ status: 'failed', diagnostics: [{ code: 'loader-threw' }, { code: 'no-keys' }] }] });
+    expect(code).toBe(2);
+  });
+
+  it('fails a run that waits on what never settles', async () => {
+    const { code, stdout } = await command(['check', '--format', 'json', ...TYPEGEN_CONFIG], {}, { TYPEGEN_FIXTURE: 'stuckStart' });
+
+    expect(JSON.parse(stdout)).toMatchObject({ exitCode: 3, error: expect.stringContaining('never settles'), artifacts: [] });
+    expect(code).toBe(3);
+  });
+
+  it('fails on an artifact it cannot read, which is not a missing one', async () => {
+    await mkdir(ARTIFACT, { recursive: true });
+
+    try {
+      const { code, output } = await command(['check', ...TYPEGEN_CONFIG]);
+
+      expect(output).toContain("error: Could not read 'src/i18n-schema.d.ts'.");
+      expect(output).not.toContain('is missing');
+      expect(code).toBe(2);
+    } finally {
+      await rm(ARTIFACT, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on a warning only under --strict, and writes the artifact either way', async () => {
+    const options = { extractParams: CURLY, config: 'src/lib/catalogued.js' };
+    const lenient = await command(['generate', ...TYPEGEN_CONFIG], options);
+
+    expect(lenient.output).toContain('warning: 1 message of \'cs\' takes other parameters');
+    expect(lenient.code).toBe(0);
+
+    await rm(ARTIFACT);
+
+    const strict = await command(['generate', '--strict', ...TYPEGEN_CONFIG], options);
+
+    expect(strict.output).toContain('error: 1 message of \'cs\' takes other parameters');
+    expect(strict.code).toBe(2);
+    expect(await artifact()).toContain('count: number;');
+  });
+
+  it('fails on a check the plugin states as an error, and under the plugin\'s own `strict`', async () => {
+    const options = { extractParams: CURLY, config: 'src/lib/catalogued.js' };
+    const stated = await command(['generate', ...TYPEGEN_CONFIG], { ...options, diagnostics: { checks: { 'message-empty': 'error' } } });
+
+    expect(stated.output).toContain("error: 'en' holds 1 key whose message is empty");
+    expect(stated.output).toContain('warning: 1 message of \'cs\' takes other parameters');
+    expect(stated.code).toBe(2);
+
+    expect((await command(['check', ...TYPEGEN_CONFIG], { ...options, diagnostics: { strict: true } })).code).toBe(2);
+    // The artifact is fresh, and the catalogues are what fails.
+    expect((await command(['check', ...TYPEGEN_CONFIG], { ...options, diagnostics: { strict: true, ignore: ['shop.*'], checks: { 'key-duplicate': 'off' } } }))).toMatchObject({ code: 0 });
+  });
+
+  it('prints one JSON document, the same for the same catalogues', async () => {
+    const options = { extractParams: CURLY, config: 'src/lib/catalogued.js', diagnostics: { checks: { 'message-empty': 'error' } } };
+    const missed = await command(['check', '--format', 'json', ...TYPEGEN_CONFIG], options);
+
+    expect(JSON.parse(missed.stdout)).toEqual({
+      command: 'check',
+      strict: false,
+      exitCode: 2,
+      artifacts: [{
+        outFile: 'src/i18n-schema.d.ts',
+        status: 'missing',
+        strict: false,
+        diagnostics: [
+          {
+            code: 'key-duplicate',
+            severity: 'warning',
+            message: "'src/lib/catalogued/en.json' states 1 key more than once, and only the last value of each is read: 'title'.",
+            file: 'src/lib/catalogued/en.json',
+            keys: ['title'],
+          },
+          {
+            code: 'param-mismatch',
+            severity: 'warning',
+            message: "1 message of 'cs' takes other parameters than in 'en', which the schema types: 'shop.cart': lacks 'count', adds 'pocet'.",
+            locale: 'cs',
+            keys: ['shop.cart'],
+          },
+          {
+            code: 'message-empty',
+            severity: 'error',
+            message: "'en' holds 1 key whose message is empty, so it renders nothing and no fallback is read: 'shop.empty'.",
+            locale: 'en',
+            keys: ['shop.empty'],
+          },
+        ],
+      }],
+    });
+    expect(missed.code).toBe(2);
+    expect(await missing()).toBe(true);
+
+    const written = await command(['generate', '--format', 'json', ...TYPEGEN_CONFIG], options);
+    const again = await command(['generate', '--format', 'json', '--strict', ...TYPEGEN_CONFIG], options);
+
+    expect(JSON.parse(written.stdout)).toMatchObject({ command: 'generate', exitCode: 2, artifacts: [{ status: 'written' }] });
+    expect(JSON.parse(again.stdout)).toMatchObject({ strict: true, artifacts: [{ status: 'up-to-date', strict: true, diagnostics: [{ severity: 'error' }, { severity: 'error' }, { severity: 'error' }] }] });
+  });
+
+  it('prints the whole JSON document through a pipe, however large', async () => {
+    const { code, stdout } = await command(['check', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/sprawling.js' }, {}, 'stdout');
+
+    expect(Buffer.byteLength(stdout)).toBeGreaterThan(512 * 1024);
+    expect(JSON.parse(stdout)).toMatchObject({ exitCode: 1, artifacts: [{ status: 'missing', diagnostics: [{ code: 'key-missing', keys: expect.any(Array) }] }] });
+    expect(JSON.parse(stdout).artifacts[0].diagnostics[0].keys).toHaveLength(49_999);
+    expect(code).toBe(1);
+  });
+
+  it('prints the whole standard error through a pipe, however large', async () => {
+    const { code, output } = await command(['check', ...TYPEGEN_CONFIG], { config: 'src/lib/noisy.js' }, {}, 'stderr');
+
+    expect(output.match(/noise /g)).toHaveLength(50_000);
+    expect(output).toContain("'src/i18n-schema.d.ts' is missing: run");
+    expect(code).toBe(1);
+  });
+
+  it('prints one JSON document when the app throws as it drains', async () => {
+    const { code, stdout } = await command(['check', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/drained.js' }, {}, 'stdout');
+
+    expect(JSON.parse(stdout)).toMatchObject({ exitCode: 1, artifacts: [{ status: 'missing' }] });
+    expect(code).toBe(1);
+  });
+
+  it('keeps what the app writes off the standard output under JSON', async () => {
+    const json = await command(['generate', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/chatty.js' });
+
+    expect(JSON.parse(json.stdout)).toMatchObject({ exitCode: 0, artifacts: [{ status: 'written' }] });
+    expect(json.output).toContain('config evaluated');
+    expect(json.output).toContain('written by the config');
+    expect(json.output).toContain('loader ran');
+
+    const text = await command(['generate', ...TYPEGEN_CONFIG], { config: 'src/lib/chatty.js' });
+
+    expect(text.stdout).toContain('config evaluated');
+    expect(text.code).toBe(0);
+  });
+
+  it('tells an unexpected failure from a stale artifact', async () => {
+    const text = await command(['check', ...TYPEGEN_CONFIG], { config: 'src/lib/stray.js' });
+
+    expect(text.output).toContain('error: The run failed unexpectedly.');
+    expect(text.output).toContain('thrown by the app');
+    expect(text.code).toBe(3);
+
+    const json = await command(['check', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/stray.js' });
+
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      exitCode: 3,
+      error: expect.stringContaining('thrown by the app'),
+      artifacts: [{ status: 'failed', error: expect.stringContaining('thrown by the app') }],
+    });
+    expect(json.code).toBe(3);
+  });
+
+  it('writes and prints nothing more once the run failed unexpectedly', async () => {
+    const text = await command(['generate', ...TYPEGEN_CONFIG], { config: 'src/lib/straggling.js' }, {}, 'stderr');
+
+    expect(text.output).toContain('error: The run failed unexpectedly.');
+    expect(text.output).not.toContain('is written');
+    expect(text.code).toBe(3);
+    expect(await artifact()).toContain('interface TranslationSchema {}');
+    expect(await artifact()).not.toContain('home.title');
+
+    await rm(ARTIFACT, { force: true });
+
+    const json = await command(['generate', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/straggling.js' }, {}, 'stderr');
+
+    expect(JSON.parse(json.stdout)).toMatchObject({ exitCode: 3, artifacts: [{ status: 'failed', diagnostics: [] }] });
+    expect(json.code).toBe(3);
+    expect(await artifact()).not.toContain('home.title');
+  });
+
+  it('finishes a write under way once the run failed unexpectedly, and reports the first failure', async () => {
+    const whole = /^interface TranslationSchema \{ old: never \}\n$|'home\.title': any;[^]*declare namespace SvelteKitI18n/;
+
+    await writeFile(ARTIFACT, 'interface TranslationSchema { old: never }\n');
+
+    const text = await command(['generate', ...TYPEGEN_CONFIG], { config: 'src/lib/racing.js' });
+
+    expect(text.output).toContain('error: The run failed unexpectedly.');
+    expect(text.output).not.toContain('is written');
+    expect(text.code).toBe(3);
+    expect(await artifact()).toMatch(whole);
+
+    await writeFile(ARTIFACT, 'interface TranslationSchema { old: never }\n');
+
+    const json = await command(['generate', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/racing.js' });
+    const report = JSON.parse(json.stdout) as { error: string; artifacts: { status: string; error: string }[] };
+
+    expect(report.error).toMatch(/thrown by the app, time 1$/m);
+    expect(report.artifacts).toMatchObject([{ status: 'failed', error: report.error }]);
+    expect(json.code).toBe(3);
+    expect(await artifact()).toMatch(whole);
+  });
+
+  it('tells an unexpected failure as the app\'s dev server starts', async () => {
+    const text = await command(['check', ...TYPEGEN_CONFIG], {}, { TYPEGEN_FIXTURE: 'strayStart' });
+
+    expect(text.output).toContain('error: The run failed unexpectedly.');
+    expect(text.output).toContain('Thrown while starting.');
+    expect(text.code).toBe(3);
+
+    const json = await command(['check', '--format', 'json', ...TYPEGEN_CONFIG], {}, { TYPEGEN_FIXTURE: 'strayStart' });
+
+    expect(JSON.parse(json.stdout)).toMatchObject({ exitCode: 3, error: expect.stringContaining('Thrown while starting.'), artifacts: [] });
+    expect(json.code).toBe(3);
+  });
+
+  it('tells in JSON why nothing was generated', async () => {
+    const unreadable = await command(['generate', '--format', 'json', ...TYPEGEN_CONFIG], { config: 'src/lib/nowhere.js' });
+
+    expect(JSON.parse(unreadable.stdout)).toMatchObject({ exitCode: 2, artifacts: [{ status: 'failed', diagnostics: [{ code: 'config-unreadable', severity: 'error', cause: expect.any(String) }] }] });
+
+    const bare = await command(['check', '--format', 'json', '--config', 'vite.config.js']);
+
+    expect(JSON.parse(bare.stdout)).toEqual({ command: 'check', strict: false, exitCode: 3, error: "The Vite config 'vite.config.js' holds no typegen plugin.", artifacts: [] });
+    expect(bare.code).toBe(3);
+  });
+
+  it('fails on an error, and leaves the placeholder', async () => {
+    const { code, output } = await command(['generate', ...TYPEGEN_CONFIG], { config: 'src/lib/nowhere.js' });
+
+    expect(output).toContain('error: Could not read');
+    expect(code).toBe(2);
+    expect(await artifact()).toContain('interface TranslationSchema {}');
+  });
+
+  it('refuses a config without the plugin, and a command it does not know', async () => {
+    expect(await command(['generate', '--config', 'vite.config.js'])).toMatchObject({ code: 3, output: expect.stringContaining("'vite.config.js' holds no typegen plugin.") });
+    expect(await command(['build'])).toMatchObject({ code: 3, output: expect.stringContaining("Unknown command 'build'.") });
+    expect(await command(['check', '--format', 'xml'])).toMatchObject({ code: 3, output: expect.stringContaining("Unknown format 'xml'.") });
+    expect(await command(['generate', ...TYPEGEN_CONFIG], { diagnostics: { checks: { 'key-missing': 'fatal' } } })).toMatchObject({ code: 3, output: expect.stringContaining("Could not start the app's dev server.") });
+    expect(await missing()).toBe(true);
   });
 });
 

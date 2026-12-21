@@ -4,6 +4,9 @@
   "description": "Generates the TranslationSchema type for sveltekit-i18n from an app's own translation files.",
   "type": "module",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "sveltekit-i18n-typegen": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

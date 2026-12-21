@@ -75,7 +75,9 @@ Issues for this repo live in the `lib` tracker.
 | Path | Role |
 |------|------|
 | `src/index.ts` | entry — the plugin and the public types |
-| `src/plugin.ts` | the Vite plugin: when to generate, what to report, the dev watch set |
+| `src/plugin.ts` | the Vite plugin: when to generate, the dev watch set |
+| `src/generate.ts` | one generation, shared by the plugin and the command line: collect, grade and report, emit, and what of the report fails a build |
+| `src/cli.ts` | the `bin`, `sveltekit-i18n-typegen generate\|check [--strict] [--format json]`, its exit codes and its JSON document; a SEPARATE tsup entry |
 | `src/collect.ts` | the driver — resolves the app's config again and runs the collector in its server environment |
 | `src/collector.ts` | the source of the virtual module the collection runs as |
 | `src/derive.ts` | runs the loaders, reads the keys back and compares the other locales with the reference; a SEPARATE tsup entry |
@@ -85,12 +87,13 @@ Issues for this repo live in the `lib` tracker.
 | `src/json.ts` | the keys a JSON module the loaders evaluated states twice (`key-duplicate`) |
 | `src/types.ts` | public types and the diagnostic codes |
 | `tests/specs/index.spec.ts` | `emit` and `derive`, in-process |
-| `tests/specs/plugin.spec.ts` | real `vite build` and dev server over the fixture app |
+| `tests/specs/plugin.spec.ts` | real `vite build`, dev server and command line over the fixture app |
 | `tests/specs/typing.spec.ts` | compiles the emitted artifact against the published types |
 | `tests/specs/bench.spec.ts` | how the benchmark reads a row against the base (`bench/compare.ts`) |
 | `tests/fixtures/run.js` | runs the SHIPPED plugin over a fixture, per case, in its own process |
 | `tests/fixtures/app/` | a real SvelteKit app (adapter-node), several configs as several exports, in the form both majors read (SvelteKit 2 from 2.63): Kit's options inline in `vite.config.js`, no `svelte.config.js`, `#lib` as a subpath import, `$app/env`; it declares its dependencies, as the app's own server needs them declared to compile the core |
 | `tests/fixtures/classic/` | a SvelteKit 2 app in the form every SvelteKit 2 reads, and the only one before 2.62: its options in `svelte.config.js`, `$lib`, `$app/environment`; one case builds it, from its config file and from a bare inline `sveltekit()`, and is skipped on SvelteKit 3 |
+| `tests/fixtures/rooted/` | a plain Vite app whose config states a `root` other than its own directory, which the command line serves |
 | `tests/fixtures/typing/` | `ok.ts` / `bad.ts` / `degrades.ts` / `skipped.ts` — deliberately broken TypeScript, excluded from `tsconfig` and from ESLint, typed by the cast on a 3.0 core; `registry/` holds the cases a 3.1 core types by the registration; `dist.ts` consumes the shipped declarations |
 | `bench/` | the benchmark: `run.ts` builds each tree's source with esbuild and runs it, one process per project and sample, and `compare.ts` reads each row against the base; `counts.ts`, `times.ts`, `cold.ts`, `generate.ts` (both through `build.ts`) and `dev.ts` measure its rows, `app/` is the SvelteKit app the last three run the plugin in |
 | `BENCH.md` | the benchmark of the last release, written into its release commit by `publish.yml` |
@@ -181,6 +184,34 @@ Issues for this repo live in the `lib` tracker.
   directory created later goes blind. The README's `vite dev` limit states
   the gaps as one rule, with the remedy (save the config, else restart);
   another watcher edge case belongs under that rule, not in more code.
+- **The command line serves the app as `vite dev` does, and generates
+  itself.** `cli.ts` starts the app's dev server in middleware mode, with no
+  watcher and no WebSocket, so SvelteKit 3 writes its server options and env
+  modules as under `vite dev`; a bare `resolveConfig` has no one to write
+  them, and a config importing `$app/paths` or `$env` fails. A flag on
+  `globalThis` (`COMMAND`) keeps the plugin's `configureServer` inert there,
+  and the command reads each instance's settings off its `api` and runs
+  `produce`, the generation the plugin runs. `check` writes no artifact. The
+  watcher is turned off as the config resolves, since Vite merges Kit's
+  `server.watch` over an inline `null`. Exit
+  codes, the highest that applies: `0` done, `1` a stale or missing artifact
+  under `check`, `2` a diagnostic graded an error (a fatal code always, as
+  the command exists to gate) or an artifact it could not read or write, `3` a usage
+  error, no plugin, an app that does not start, a wait outside a
+  loader on what never settles (`beforeExit`: nothing else keeps the process alive) or a throw past
+  the arguments, which is no stale artifact and fails the artifact being
+  generated: from then on the run starts no write and prints nothing more,
+  and exits once a write under way completed, so a failed artifact is never
+  left cut short. `check` reads an artifact with CRLF line
+  endings as the same one. `--strict` joins the
+  plugin's own `diagnostics.strict`, never replaces it. `--format json`
+  prints one document to the standard output — what the app prints there
+  through `process.stdout` or `console` while it runs goes to the standard
+  error — once, and the process exits once both outputs have drained, as a
+  pipe takes only part of a write at once: `produce` returns the graded report, so the command prints what the plugin
+  logs, in the same order, with a cause as its name and message, since a
+  stack differs between machines. It adds no dependency: its
+  arguments are read with `node:util`'s `parseArgs`.
 - **A pre-bundled package is read back to its installed file.** The core is
   resolved from the package the config reached it through, and a bundle in the
   cache resolves from the app root instead; the optimizer's metadata maps it
@@ -370,7 +401,8 @@ Issues for this repo live in the `lib` tracker.
 ## Tests
 
 - Three specs, three jobs: `index.spec.ts` drives the pure halves in process,
-  `plugin.spec.ts` drives real builds and a real dev server, `typing.spec.ts`
+  `plugin.spec.ts` drives real builds, a real dev server and the shipped
+  command line, `typing.spec.ts`
   compiles what `emit` wrote, block included, against a 3.0 core through the
   cast (`sveltekit-i18n-3.0`, an aliased `sveltekit-i18n@3.0.0` with its own
   base, which ignores the registration, so only the cast types those cases)

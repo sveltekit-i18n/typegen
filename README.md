@@ -4,7 +4,7 @@
 
 Fills [`config.schema`](https://github.com/sveltekit-i18n/base#schema) for you. A Vite plugin that reads your app's own translations and writes the `TranslationSchema` type that [sveltekit-i18n](https://github.com/sveltekit-i18n/lib) and [`@sveltekit-i18n/base`](https://github.com/sveltekit-i18n/base) use to type `t` and `l` — keys autocomplete, an unknown key is a type error, and each message's payload is checked against what its own text asks for.
 
-It runs on `vite build` and regenerates while `vite dev` is running. There is no CLI step to remember.
+It runs on `vite build` and regenerates while `vite dev` is running, so there is no step to remember. It also checks the catalogues against each other, each check at the level you [state](#diagnostics), and a [command](#command-line) does the same without a build, for CI.
 
 ## How it derives the keys
 
@@ -87,7 +87,7 @@ The registration covers the whole program, so only the app registers. A library 
 src/i18n-schema.d.ts
 ```
 
-It is reproducible from your translation files, so committing it only buys merge conflicts. A fresh clone has no schema until the first `vite dev` or `vite build`; until then `t()` takes plain strings, exactly as an app with no schema does. The cast a 3.0 core needs names the type itself, so there a type check fails until the file exists: run a build before `svelte-check` in CI. An editor already open when the file first appears may keep showing plain strings (`TranslationSchema` as `any`) until you restart its Svelte and TypeScript language servers.
+It is reproducible from your translation files, so there is no need to commit it, and doing so buys merge conflicts. A fresh clone has no schema until the first `vite dev` or `vite build`; until then `t()` takes plain strings, exactly as an app with no schema does. The cast a 3.0 core needs names the type itself, so there a type check fails until the file exists: run `sveltekit-i18n-typegen generate` (see [Command line](#command-line)) or a build before `svelte-check` in CI. An editor already open when the file first appears may keep showing plain strings (`TranslationSchema` as `any`) until you restart its Svelte and TypeScript language servers.
 
 ## Options
 
@@ -211,7 +211,7 @@ typegen({
 - **`ignore`** lists the keys no check reports, each as `[<locale>:]<key>`. `*` stands for any run of characters, dots included, in either part; a pattern without a colon names the key in every locale. The text before the first colon is the locale, so a key that holds a colon is written with a locale part (`*:time:short`). The locale is spelled as the diagnostics name it, and it is the locale the finding is about: `cs:shop.*` covers a key `cs` lacks. `key-duplicate`, which names a file rather than a locale, is not covered.
 - **`strict`** reports every warning as an error.
 
-An error fails `vite build`, once the schema is written; a warning never does. A generation that could not derive the keys keeps the previous schema and lets the build finish, as before, unless `strict` is set. `vite dev` only logs, whatever the level. An option the plugin cannot read (an unknown member, code or level) throws as the plugin is created.
+An error fails `vite build`, once the schema is written, and the [command line](#command-line); a warning never does. A generation that could not derive the keys keeps the previous schema and lets the build finish, as before, unless `strict` is set; the command line fails on it either way. `vite dev` only logs, whatever the level. An option the plugin cannot read (an unknown member, code or level) throws as the plugin is created.
 
 ### `enabled`
 
@@ -277,6 +277,73 @@ With [`documents`](#documents) and a document found, the file also carries `inte
 `tree` is the same keys nested by segment, for [`@sveltekit-i18n/extension-typed-access`](https://github.com/sveltekit-i18n/extensions/tree/master/extension-typed-access#cost), which would otherwise group them itself on every compile — seconds of `tsc` on a catalogue of ten thousand keys in one namespace. The core reads none of it. `keys` and `patterns` are the literal keys and the patterns of a namespace that was not read, the key set the levels were built from; the extension reads the levels only while that is exactly the schema's, so a key you declare yourself next to the generated ones is never lost, only grouped the slow way. The levels live in a namespace named after that key set, so those of another generated file never mix in. An app without the extension pays for parsing the levels: on ten thousand keys, about 0.1 to 0.3 s and 20 to 80 MB more per `tsc` run, growing with the number of distinct key prefixes.
 
 The same file also carries the placeholder — an empty `interface TranslationSchema {}`, registered the same way — written before anything that can fail. An empty interface is not a schema as far as the core is concerned, so keys degrade to plain `string` and the project compiles; it also merges cleanly when the real artifact arrives, and with any key you declare yourself in a `.d.ts` of your own.
+
+## Command line
+
+The package ships a `sveltekit-i18n-typegen` command, which runs the same generation outside `vite dev` and `vite build`, for every plugin of this package the app's Vite config holds:
+
+```sh
+npx sveltekit-i18n-typegen generate   # writes the artifact
+npx sveltekit-i18n-typegen check      # writes no artifact, and fails when the written artifact is missing or stale
+```
+
+| Option | Meaning |
+|--------|---------|
+| `-c`, `--config <file>` | the Vite config file; defaults to the one Vite finds in the working directory |
+| `-m`, `--mode <mode>` | the mode the config is resolved in; defaults to `development` |
+| `--strict` | reads every warning of [Diagnostics](#diagnostics-1) as an error, as the plugin's [`diagnostics.strict`](#diagnostics) does; either one is enough |
+| `--format <text\|json>` | how the result is printed; defaults to `text` |
+| `-h`, `--help` | prints the usage |
+
+`generate` does what the plugin does in a build: it writes the placeholder first, and then the artifact, unless the keys could not be derived, which keeps the previous one. `check` writes no artifact: it generates in memory and compares the result with the file, whose line endings may be CRLF, as a checkout with `core.autocrlf` leaves them. Both report through the plugin's own [`diagnostics`](#diagnostics) option, so a check that is `'off'`, an `'error'` or ignored for the build is so here.
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | done: under `check`, every artifact is up to date |
+| `1` | `check` found an artifact missing or stale |
+| `2` | a diagnostic is an error — the keys could not be derived, a check is stated as an `'error'`, or a warning under `--strict` or the plugin's `diagnostics.strict` — or an artifact could not be read or written |
+| `3` | a usage error, a config that holds no plugin of this package, an app whose dev server does not start, or a run that failed unexpectedly or ran out of work before it finished, as on a promise outside a loader that never settles |
+
+The highest that applies wins, so a stale artifact beside a failing check exits with `2`.
+
+As text, every diagnostic is printed to standard error, prefixed by its severity; an artifact that is written, up to date or skipped is said so on standard output, one that is stale or missing on standard error, and one that failed only through its diagnostics or the error that failed it. `--format json` prints one document to standard output instead, and what the app itself prints there through `process.stdout` or `console` while it runs goes to standard error. A write straight to file descriptor 1, or a child process the app starts with its standard output inherited, still reaches standard output.
+
+```json
+{
+  "command": "check",
+  "strict": false,
+  "exitCode": 2,
+  "artifacts": [
+    {
+      "outFile": "src/i18n-schema.d.ts",
+      "status": "stale",
+      "strict": false,
+      "diagnostics": [
+        {
+          "code": "key-missing",
+          "severity": "error",
+          "message": "'cs' lacks 1 key the reference 'en' has: 'shop.title'.",
+          "locale": "cs",
+          "keys": ["shop.title"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+An artifact's `status` is `written`, `up-to-date`, `stale`, `missing`, `failed` (the keys could not be derived, which its diagnostics say, or the file could not be read or written, or the run failed unexpectedly while generating it, which `error` then explains) or `skipped` (its plugin is not enabled); its `strict` says whether warnings were read as errors, by the flag or by the plugin. A diagnostic carries its `code`, `severity` (`warning` or `error`) and `message`, and where they apply the `locale` it is about, every key it found as `keys` (the message names the first ten), the `file` of a `key-duplicate` and the `cause` as text. A run that failed unexpectedly or never got to generate (exit code `3`, past the arguments) says why in a top-level `error`; it starts no write once it failed and lets one under way complete, so an artifact it was generating holds what it held or what was being written, and a new one has no file until `generate` wrote the placeholder. The artifacts come in the order the config holds their plugins and the diagnostics in the one order every report has, so the same catalogues print the same document.
+
+The command starts the app's dev server in middleware mode — nothing listens and nothing is watched — so the config is evaluated as under `vite dev`: in development mode, with SvelteKit's `dev` `true` and its dynamic environment read as `vite dev` reads it. A config that branches on either can type differently from a production build's generation. SvelteKit and Vite write their own files as it starts (`.svelte-kit`, Vite's cache), under `check` too. A plugin whose `enabled` is `false` is skipped.
+
+In CI, generate before the type check, so a fresh clone is typed and a catalogue that drifted fails the job:
+
+```yaml
+- run: npx sveltekit-i18n-typegen generate --strict
+- run: npx svelte-check
+```
+
+A repository that commits the artifact all the same runs `npx sveltekit-i18n-typegen check` instead, which fails while the committed file lags behind the catalogues.
 
 ## Diagnostics
 
