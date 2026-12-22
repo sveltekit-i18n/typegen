@@ -382,8 +382,9 @@ that fails fails the job; a count that grew, a row of the base the branch
 lacks or a project of the base that failed fails it unless the pull request
 carries the `bench-accepted` label (`bench-label.yml` re-runs the job when the
 label changes); and a size that
-grew, a time beyond its spread by 5% or more and heap that grew beyond its
-spread are flagged for review. `publish.yml` writes `BENCH.md` into the
+grew, a time slower by 5% or more and heap that grew, both beyond noise, are
+flagged for review. `bench/compare.ts` reads the rows, a copy of base's, byte
+for byte. `publish.yml` writes `BENCH.md` into the
 release commit.
 
 - **Each side runs its own source on one install.** `run.ts` bundles each
