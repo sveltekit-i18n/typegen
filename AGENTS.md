@@ -378,11 +378,12 @@ Issues for this repo live in the `lib` tracker.
 measures it against the package checked out at `<dir>`, as `bench.yml` does
 on every pull request that touches what it measures, against its base. It
 reads rows as base's benchmark does (base's §4): a project of the branch
-that fails fails the job; a count that grew, a row of the base the branch
+that fails fails the job; a count that grew, a time slower by more than
+10% with its whole 99.9% interval above zero, a row of the base the branch
 lacks or a project of the base that failed fails it unless the pull request
 carries the `bench-accepted` label (`bench-label.yml` re-runs the job when the
 label changes); and a size that
-grew, a time slower by 5% or more and heap that grew, both beyond noise, are
+grew, any other time slower by 5% or more and heap that grew, both beyond noise, are
 flagged for review. `bench/compare.ts` reads the rows, a copy of base's, byte
 for byte. `publish.yml` writes `BENCH.md` into the
 release commit.
