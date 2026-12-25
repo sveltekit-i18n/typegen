@@ -1216,14 +1216,14 @@ describe('derive', () => {
         config: {
           initLocale: 'en',
           loaders: [
-            { namespace: 'home', locale: 'en', loader: loader({ greeting: 'Hi {{name}}', count: '{{n:number}} items', same: '{{a}} {{b:string}}', loose: '{{x}}', odd: 'fine' }) },
-            { namespace: 'home', locale: 'cs', loader: loader({ greeting: 'Ahoj {{jmeno}}', count: '{{n:string}} položek', same: '{{b:string}} {{a:number}}', loose: '{{x:date}}', odd: 'unreadable' }) },
+            { namespace: 'home', locale: 'en', loader: loader({ greeting: 'Hi {{name}}', count: '{{n:number}} items', same: '{{a}} {{b:string}}', loose: '{{x}}', more: 'By {{a}}', odd: 'fine' }) },
+            { namespace: 'home', locale: 'cs', loader: loader({ greeting: 'Ahoj {{jmeno}}', count: '{{n:string}} položek', same: '{{b:string}} {{a:number}}', loose: '{{x:date}}', more: '{{a}} {{b}}', odd: 'unreadable' }) },
           ],
         },
       });
 
       expect(of(collection, 'param-mismatch')).toEqual([
-        "2 messages of 'cs' take other parameters than in 'en', which the schema types: 'home.count': 'n' is number in 'en' and string in 'cs'; 'home.greeting': lacks 'name', adds 'jmeno'.",
+        "3 messages of 'cs' take other parameters than in 'en', which the schema types: 'home.count': 'n' is number in 'en' and string in 'cs'; 'home.greeting': lacks 'name', adds 'jmeno'; 'home.more': adds 'b'.",
       ]);
       expect(of(collection, 'extractor-threw')).toEqual([
         "The extractor threw on, or returned no parameter list for, 1 key in 'cs', so their parameters were not compared: 'home.odd'.",
