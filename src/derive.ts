@@ -577,6 +577,12 @@ const narrowingOf = (specs: readonly Parser.ParamSpec[]): Map<string, string> =>
   new Map((specs.length > 1 ? mergeParams(specs) : specs).map((spec) => [spec.name, narrowed(spec)]))
 );
 
+// Whether two messages take the same names, each of one kind, in one order, as
+// most translations do: nothing differs then, and nothing has to be narrowed.
+const alike = (own: readonly Parser.ParamSpec[], theirs: readonly Parser.ParamSpec[]): boolean => (
+  own.length === theirs.length && own.every(({ name, kind }, index) => name === theirs[index].name && kind === theirs[index].kind)
+);
+
 // Whether every kind `was` joins is one of those `is` joins.
 const covers = (is: string, was: string): boolean => is === was || was.split(' | ').every((kind) => is.split(' | ').includes(kind));
 
@@ -1283,7 +1289,7 @@ export const derive = async ({
             return;
           }
 
-          const differs = paramsDiffer(narrowingIn(key, params), theirParams, reference, locale);
+          const differs = alike(params, theirParams) ? undefined : paramsDiffer(narrowingIn(key, params), theirParams, reference, locale);
 
           if (differs) {
             differing.push(`'${key}': ${differs}`);
