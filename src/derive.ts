@@ -577,8 +577,8 @@ const narrowingOf = (specs: readonly Parser.ParamSpec[]): Map<string, string> =>
   new Map((specs.length > 1 ? mergeParams(specs) : specs).map((spec) => [spec.name, narrowed(spec)]))
 );
 
-// Whether two messages take the same names, each of one kind, in one order, as
-// most translations do: nothing differs then, and nothing has to be narrowed.
+// Whether two messages take the same names, each of the same kind, in the same
+// order, as most translations do: nothing differs then, and nothing has to be narrowed.
 const alike = (own: readonly Parser.ParamSpec[], theirs: readonly Parser.ParamSpec[]): boolean => (
   own.length === theirs.length && own.every(({ name, kind }, index) => name === theirs[index].name && kind === theirs[index].kind)
 );
